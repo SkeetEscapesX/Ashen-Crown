@@ -34,11 +34,11 @@ function makePBRGround(size = 256) {
     const h = H[y * size + x];
     const m = fbm(x / size * 11 + 2, y / size *11 + 8);
     const ao = Math.max(0.55, Math.min(1.12, 0.92 - (H[y * size + x] - (H[((y + 1) % size) * size + x] || h)) * 1.8));
-    // dark, damp earth and old moss
-    let r = 68 + (h - 0.55) * 85, g = 82 + (h - 0.55) * 76, b = 48 + (h - 0.55) * 46;
-    if (m > 0.55) { const k = (m - 0.55) * 2.4; r = r * (1 - k) + 56 * k; g = g * (1 - k) + 47 * k; b = b * (1 - k) + 36 * k; }
-    if (m < 0.34) { const k = (0.34 - m) * 2.6; r = r * (1 - k) + 94 * k; g = g * (1 - k) + 104 * k; b = b * (1 - k) + 66 * k; }
-    const grain = (hash2(x * 0.31, y * 0.27) - 0.5) * 18;
+    // dark, damp earth and old moss — lifted so the field reads clearly under fog and night
+    let r = 86 + (h - 0.55) * 105, g = 110 + (h - 0.55) * 96, b = 62 + (h - 0.55) * 58;
+    if (m > 0.55) { const k = (m - 0.55) * 2.4; r = r * (1 - k) + 72 * k; g = g * (1 - k) + 62 * k; b = b * (1 - k) + 46 * k; }
+    if (m < 0.34) { const k = (0.34 - m) * 2.6; r = r * (1 - k) + 128 * k; g = g * (1 - k) + 138 * k; b = b * (1 - k) + 88 * k; }
+    const grain = (hash2(x * 0.31, y * 0.27) - 0.5) * 20;
     iM.data[i] = clamp255(r * ao + grain); iM.data[i + 1] = clamp255(g * ao + grain); iM.data[i + 2] = clamp255(b * ao + grain); iM.data[i + 3] = 255;
     // normal from height derivatives
     const hl = H[y * size + ((x + size - 1) % size)], hr = H[y * size + ((x + 1) % size)];
@@ -120,9 +120,9 @@ export class AshenRenderer {
     this.followId = null;
     this.clock = 0;
     this.lastTime = performance.now();
-    this.zoom = window.innerWidth < 760 ? 0.94 : 1.32;
-    this.target = new THREE.Vector3(0, 0, -1);
-    this.targetGoal = new THREE.Vector3(0, 0, -1);
+    this.zoom = window.innerWidth < 760 ? 0.98 : 1.42;
+    this.target = new THREE.Vector3(0, 0, -1.5);
+    this.targetGoal = new THREE.Vector3(0, 0, -1.5);
     this.zoomGoal = this.zoom;
     this.pointers = new Map();
     this.gestureMoved = false;
@@ -1003,18 +1003,17 @@ export class AshenRenderer {
     const w = window.innerWidth, h = window.innerHeight;
     // colours across day/night/season
     const day = env.dayFactor, night = env.nightFactor;
-    const nightBg = new THREE.Color(0x17243a), duskBg = new THREE.Color(0x594844), dayBg = new THREE.Color(0x9fb7bf);
+    const nightBg = new THREE.Color(0x223650), duskBg = new THREE.Color(0x6d5850), dayBg = new THREE.Color(0xa9c6cd);
     const bg = new THREE.Color();
     if (day > 0.05) bg.copy(duskBg).lerp(dayBg, day); else bg.copy(nightBg);
-    if (this.sim.goldenColor) { /* placeholder */ }
     this.scene.background.copy(bg);
-    this.scene.fog.color.copy(bg).lerp(new THREE.Color(0x0d1118), env.winter ? env.snowCover * 0.4 : 0.1);
-    this.scene.fog.density = env.fog + (env.snow > 0.2 ? 0.008 : 0);
+    this.scene.fog.color.copy(bg).lerp(new THREE.Color(0x101722), env.winter ? env.snowCover * 0.22 : 0.08);
+    this.scene.fog.density = env.fog + (env.snow > 0.2 ? 0.0022 : 0);
     this.groundMat.color.setRGB(1, 1, 1);
     // green/brown terrain tint with snow & mud (baked in material colour)
     const tint = new THREE.Color(1, 1, 1);
-    if (env.snowCover > 0.02) tint.lerp(new THREE.Color(0.88, 0.92, 1.0), Math.min(0.72, env.snowCover * 0.78));
-    if (env.mud > 0.2) tint.multiplyScalar(1 - env.mud * 0.22);
+    if (env.snowCover > 0.02) tint.lerp(new THREE.Color(0.9, 0.94, 1.0), Math.min(0.55, env.snowCover * 0.62));
+    if (env.mud > 0.2) tint.multiplyScalar(1 - env.mud * 0.12);
     this.groundMat.color.copy(tint);
     this.groundMat.roughness = 1.0 - env.mud * 0.28 - env.snowCover * 0.2;
     this.groundMat.needsUpdate = false;
@@ -1034,8 +1033,8 @@ export class AshenRenderer {
     const sunCol = new THREE.Color();
     if (day > 0.35) sunCol.copy(dayCol).lerp(duskCol, Math.max(0, 1 - day * 1.8)); else sunCol.copy(nightCol);
     this.sun.color.copy(sunCol);
-    this.sun.intensity = Math.max(0.46, day * 2.55 + 0.34) - (env.rain + env.snow) * 0.28;
-    this.sun.intensity = Math.max(0.32, this.sun.intensity);
+    this.sun.intensity = Math.max(0.64, day * 3.05 + 0.46) - (env.rain + env.snow) * 0.22;
+    this.sun.intensity = Math.max(0.46, this.sun.intensity);
     const tx = this.target.x, tz = this.target.z;
     const sx = Math.cos(Math.PI - Math.PI * Math.min(0.98, Math.max(0.02, (hour - 5.5) / 15))) * 34;
     const sz = Math.sin(Math.PI - Math.PI * Math.min(0.98, Math.max(0.02, (hour - 5.5) / 15))) * 34;
@@ -1045,11 +1044,11 @@ export class AshenRenderer {
     const half = Math.min(48, Math.max(26, 30 / Math.max(0.8, this.zoom)));
     const sc = this.sun.shadow.camera;
     sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 2; sc.far = 150; sc.updateProjectionMatrix();
-    this.hemi.intensity = 0.54 + day * 0.38 + (env.snow > 0.2 ? 0.07 : 0);
-    this.hemi.color.set(env.winter ? 0xb7c9de : 0xa8c1d6);
-    this.moon.intensity = 0.62 * night + (env.winter ? 0.08 : 0);
+    this.hemi.intensity = 0.72 + day * 0.34 + (env.snow > 0.2 ? 0.07 : 0);
+    this.hemi.color.set(env.winter ? 0xc4d4e6 : 0xb4cbe0);
+    this.moon.intensity = 0.86 * night + (env.winter ? 0.08 : 0);
     this.moon.position.set(tx - 26, 36, tz - 20);
-    this.renderer.toneMappingExposure = 1.0 + day * 0.14 + (env.snow > 0.2 ? 0.05 : 0);
+    this.renderer.toneMappingExposure = 1.13 + day * 0.12 + (env.snow > 0.2 ? 0.05 : 0);
     // weather particles
     this.syncWeather(dt, env, tx, tz);
     // firelight pool
@@ -1264,8 +1263,8 @@ export class AshenRenderer {
   }
 
   resetCamera() {
-    this.targetGoal.set(0, 0, -1);
-    this.zoomGoal = window.innerWidth < 760 ? 0.94 : 1.32;
+    this.targetGoal.set(0, 0, -1.5);
+    this.zoomGoal = window.innerWidth < 760 ? 0.98 : 1.42;
     this.followId = null;
     this.selected = null;
   }

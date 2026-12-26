@@ -605,7 +605,7 @@ export class AshenSim {
     w.mud += (mudTarget - w.mud) * Math.min(1, dt * 0.35);
     this.env.rain = rain; this.env.snow = snow; this.env.mud = w.mud;
     this.env.drought = w.droughtT > 0; this.env.bounty = w.bountyT > 0;
-    this.env.fog = 0.011 + snow * 0.018 + rain * 0.006 + this.nightFactor * 0.006;
+    this.env.fog = 0.0032 + snow * 0.0038 + rain * 0.0018 + this.nightFactor * 0.0022;
     this.env.wet = rain > 0.15;
   }
 

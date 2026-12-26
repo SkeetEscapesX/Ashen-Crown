@@ -103,27 +103,60 @@ function start() {
     else if (e.key === 'Escape') {
       if (state.placeMode) cancelPlacement();
       else if (!el.inspector.hidden) deselect();
-      else closeMobilePanels();
+      else closePanels();
     }
   });
 
-  $('resetCam').onclick = () => { renderer.resetCamera(); state.selected = null; el.inspector.hidden = true; state.followId = null; hideHint(); };
-  $('toggleRealm').onclick = () => {
-    const on = !document.body.classList.contains('show-realm');
-    closeMobilePanels();
-    if (on) { document.body.classList.add('show-realm'); el.inspector.hidden = true; state.selected = null; renderer.setSelected(null); }
+  function isSmallScreen() { return window.innerWidth <= 780; }
+  function isPanelOpen(name) {
+    if (isSmallScreen()) return document.body.classList.contains('show-' + name);
+    return !panels[name].classList.contains('collapsed');
+  }
+  function syncPanelButtons() {
+    const r = isPanelOpen('realm'), c = isPanelOpen('chronicle');
+    const rb = $('toggleRealm'), cb = $('toggleChronicle');
+    rb.classList.toggle('active', r); rb.setAttribute('aria-pressed', String(r));
+    cb.classList.toggle('active', c); cb.setAttribute('aria-pressed', String(c));
+    panels.realm.querySelector('.collapse-btn').textContent = r ? '–' : '+';
+    panels.chronicle.querySelector('.collapse-btn').textContent = c ? '–' : '+';
+  }
+  function setPanel(name, open) {
+    const other = name === 'realm' ? 'chronicle' : 'realm';
+    if (open) {
+      if (isSmallScreen() || name === 'chronicle') { if (!el.inspector.hidden) deselect(); }
+    }
+    if (isSmallScreen()) {
+      panels[name].classList.toggle('collapsed', !open);
+      panels[other].classList.add('collapsed');
+      document.body.classList.toggle('show-' + name, open);
+      document.body.classList.remove('show-' + other);
+      if (open) panels[name].classList.remove('collapsed');
+    } else {
+      panels[name].classList.toggle('collapsed', !open);
+      if (open) panels[other].classList.add('collapsed');
+      document.body.classList.remove('show-realm', 'show-chronicle');
+    }
+    syncPanelButtons();
+  }
+  function closePanels() {
+    panels.realm.classList.add('collapsed');
+    panels.chronicle.classList.add('collapsed');
+    document.body.classList.remove('show-realm', 'show-chronicle');
+    syncPanelButtons();
+  }
+  function closeMobilePanels() { if (isSmallScreen()) closePanels(); }
+  function makeRoomForInspector() { if (isSmallScreen()) closePanels(); else setPanel('chronicle', false); }
+
+  $('resetCam').onclick = () => {
+    renderer.resetCamera(); deselect(); closePanels(); hideHint();
   };
-  $('toggleChronicle').onclick = () => {
-    const on = !document.body.classList.contains('show-chronicle');
-    closeMobilePanels();
-    if (on) { document.body.classList.add('show-chronicle'); el.inspector.hidden = true; state.selected = null; renderer.setSelected(null); }
-  };
-  function closeMobilePanels() { document.body.classList.remove('show-realm', 'show-chronicle'); }
+  $('toggleRealm').onclick = () => setPanel('realm', !isPanelOpen('realm'));
+  $('toggleChronicle').onclick = () => setPanel('chronicle', !isPanelOpen('chronicle'));
   document.querySelectorAll('.collapse-btn').forEach(btn => btn.onclick = () => {
-    const panel = panels[btn.dataset.collapse];
-    panel.classList.toggle('collapsed');
-    btn.textContent = panel.classList.contains('collapsed') ? '+' : '–';
+    const name = btn.dataset.collapse;
+    setPanel(name, !isPanelOpen(name));
   });
+  closePanels();
   el.hintTimer = setTimeout(hideHint, 14000);
   function hideHint() { clearTimeout(el.hintTimer); el.hint.classList.add('gone'); }
   function showHint(text) { clearTimeout(el.hintTimer); el.hint.classList.remove('gone'); el.hint.textContent = text; }
@@ -147,7 +180,7 @@ function start() {
         powerButtons[key].querySelector('span').textContent = key === 'monolith' ? 'Place…' : 'Strike…';
         showHint(key === 'monolith' ? 'Tap the valley floor to plant the Black Obelisk' : 'Tap a patch of ground to call down lightning');
         el.inspector.hidden = true; state.selected = null; renderer.setSelected(null);
-        closeMobilePanels();
+        closePanels();
         return;
       }
       hideHint();
@@ -171,6 +204,7 @@ function start() {
     el.inspector.hidden = true;
   }
   function selectAgent(a) {
+    makeRoomForInspector();
     state.selected = { type: 'agent', id: a.id }; state.followId = null; state.tab = 'mind';
     renderer.setFollow(null);
     renderer.setSelected({ type: 'agent', id: a.id });
@@ -179,12 +213,14 @@ function start() {
     updateInspector(true);
   }
   function selectStructure(s) {
+    makeRoomForInspector();
     state.selected = { type: 'structure', id: s.id }; state.followId = null;
     renderer.setSelected({ type: 'structure', id: s.id });
     el.inspector.hidden = false;
     updatePlaceInspector(s);
   }
   function selectMonolith(m) {
+    makeRoomForInspector();
     state.selected = { type: 'monolith', id: m.id }; state.followId = null;
     renderer.setSelected({ type: 'monolith', id: m.id });
     el.inspector.hidden = false;
@@ -597,7 +633,11 @@ function start() {
     el.brainReward.style.color = a.dopamine > 0.06 ? '#f1cf81' : '#a7c7a0';
   }
 
-  window.addEventListener('resize', () => { renderer.resize(); setTimeout(() => { if (state.selected?.type === 'agent') updateInspector(true); }, 60); });
+  window.addEventListener('resize', () => {
+    renderer.resize();
+    closePanels();
+    setTimeout(() => { if (state.selected?.type === 'agent') updateInspector(true); }, 60);
+  });
   // touchstart / pointerdown on canvas hides mobile panels & hint
   canvas.addEventListener('pointerdown', () => { closeMobilePanels(); hideHint(); });
 

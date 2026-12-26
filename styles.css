@@ -11,8 +11,8 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 [hidden]{display:none!important}
 canvas#stage{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;z-index:1;outline:none}
 canvas#stage:active{cursor:grabbing}
-.vignette{position:fixed;inset:0;z-index:2;pointer-events:none;box-shadow:inset 0 0 130px rgba(0,0,0,.62);background:radial-gradient(ellipse at 50% 45%,transparent 45%,rgba(4,6,9,.38) 82%,rgba(3,5,8,.72) 100%)}
-.mist{position:fixed;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(4,7,11,.35) 0%,transparent 14%,transparent 80%,rgba(4,6,10,.42) 100%)}
+.vignette{position:fixed;inset:0;z-index:2;pointer-events:none;box-shadow:inset 0 0 70px rgba(0,0,0,.28);background:radial-gradient(ellipse at 50% 45%,transparent 58%,rgba(4,6,9,.12) 84%,rgba(3,5,8,.35) 100%)}
+.mist{position:fixed;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(4,7,11,.22) 0%,transparent 12%,transparent 84%,rgba(4,6,10,.26) 100%)}
 
 /* ---------- Top bar ---------- */
 .topbar{position:fixed;z-index:14;top:0;left:0;right:0;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:calc(12px + var(--safe-t)) clamp(10px,2vw,24px) 8px;pointer-events:none}
@@ -35,6 +35,7 @@ canvas#stage:active{cursor:grabbing}
 .top-actions{justify-self:end;display:flex;gap:6px;pointer-events:auto}
 .hud-btn{display:inline-flex;align-items:center;justify-content:center;height:38px;padding:0 12px;border-radius:11px;background:var(--panel);border:1px solid var(--line);font-family:var(--display);font-size:11px;letter-spacing:.1em;color:var(--bone);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 10px 28px rgba(0,0,0,.35);transition:background .2s,border-color .2s}
 .hud-btn:hover{background:rgba(201,162,92,.14);border-color:rgba(201,162,92,.5)}
+.hud-btn.active{background:rgba(201,162,92,.2);border-color:rgba(201,162,92,.6);color:var(--gold-bright)}
 .hud-btn.icon-only{width:38px;padding:0}
 .hud-btn svg{width:17px;height:17px}
 .m-only{display:none}
@@ -47,7 +48,8 @@ canvas#stage:active{cursor:grabbing}
 .collapse-btn{width:22px;height:22px;border-radius:6px;color:var(--bone-dim);font-family:var(--mono);font-size:14px;line-height:1;display:grid;place-items:center;border:1px solid var(--line-soft);transition:color .2s,background .2s}
 .collapse-btn:hover{color:var(--bone);background:rgba(201,162,92,.15)}
 .panel.collapsed .era-block,.panel.collapsed .stat-grid,.panel.collapsed .clan-list,.panel.collapsed .omen-line,.panel.collapsed .chronicle-list{display:none}
-.panel.collapsed{max-height:44px}
+.panel.collapsed{max-height:42px;width:auto;min-width:136px;background:rgba(11,14,20,.78)}
+.panel.collapsed .panel-head{border-bottom:0;padding:11px 12px 10px 14px;gap:16px}
 
 .era-block{padding:11px 14px 10px;border-bottom:1px solid var(--line-soft)}
 .eyebrow{display:block;font-family:var(--mono);font-size:7.5px;letter-spacing:.18em;color:var(--bone-dim);text-transform:uppercase}
@@ -186,8 +188,9 @@ canvas#stage:active{cursor:grabbing}
   .reign-card{padding:4px 10px 4px 8px;border-radius:9px;gap:7px}.reign-card strong{font-size:10.5px}.reign-card small{font-size:7px}
   .speed-group{border-radius:9px}.speed-group button{height:32px;min-width:31px;padding:0 7px;font-size:9px}
   .panel{display:none;top:calc(102px + var(--safe-t));left:8px;right:8px;width:auto;min-width:0;max-height:44vh;z-index:20;background:rgba(11,14,20,.96)}
-  body.show-realm .realm-panel{display:flex}
-  body.show-chronicle .chronicle-panel{display:flex}
+  .panel.collapsed{width:auto;min-width:0;max-height:42px}
+  body.show-realm .realm-panel,body.show-chronicle .chronicle-panel{display:flex}
+  .panel.open-mobile{display:flex}
   .clan-info small{max-width:200px}
   .godbar{left:6px;right:6px;bottom:calc(8px + var(--safe-b));transform:none;max-width:none;padding:4px 5px;overflow-x:auto;justify-content:flex-start;gap:1px;scrollbar-width:none;border-radius:12px}
   .godbar::-webkit-scrollbar{display:none}
