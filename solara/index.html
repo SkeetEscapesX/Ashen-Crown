@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#9fc2b0">
+  <title>Solara Commons — a living neighbourhood</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,400;1,9..144,600&family=Manrope:wght@400;500;600;700;800&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="sunwash" aria-hidden="true"></div>
+  <canvas id="world" aria-label="Interactive solarpunk neighbourhood. Drag to look around, use the controls to zoom, or tap a resident to meet them."></canvas>
+  <div class="edge-shade" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <a class="mark" href="./" aria-label="Solara Commons">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <circle cx="20" cy="20" r="8.2" fill="currentColor"/>
+        <g stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M20 4.5v4M20 31.5v4M4.5 20h4M31.5 20h4M9 9l2.8 2.8M28.2 28.2 31 31M31 9l-2.8 2.8M11.8 28.2 9 31"/>
+        </g>
+        <path d="M7 34c10-5 17-5 26 0" fill="none" stroke="#4d8c65" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
+      <div>
+        <h1>Solara <i>Commons</i></h1>
+        <span class="mark-sub">A NEIGHBOURHOOD THAT NEVER STOPS MOVING</span>
+      </div>
+    </a>
+
+    <div class="clockcard" aria-live="polite">
+      <div class="time-row">
+        <span id="clock">08:10</span>
+        <span class="phase" id="phase">MORNING</span>
+      </div>
+      <div class="track" id="timeTrack" role="slider" tabindex="0" aria-label="Time of day — drag to move the sun" aria-valuemin="0" aria-valuemax="24" aria-valuenow="8" title="Drag to move the sun"><i id="trackFill"></i></div>
+      <div class="ticks"><span>06</span><span>12</span><span>18</span><span>22</span></div>
+    </div>
+
+    <div class="top-actions">
+      <button type="button" class="pill" id="pausedBtn" aria-pressed="false" title="Pause or resume time">
+        <svg class="ic-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+        <svg class="ic-play" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M8 5.4v13.2a.8.8 0 0 0 1.2.7l11-6.6a.8.8 0 0 0 0-1.4l-11-6.6A.8.8 0 0 0 8 5.4Z"/></svg>
+        <span id="pausedLabel">Live</span>
+      </button>
+      <button type="button" class="pill icon-only" id="homeBtn" aria-label="Reset view" title="Reset view">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 11.5 12 4l8.5 7.5"/><path d="M6 10v9h12v-9"/><path d="M10 19v-5h4v5"/></svg>
+      </button>
+      <button type="button" class="pill icon-only" id="aboutBtn" aria-label="About this simulation" title="About">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.4"/><circle cx="12" cy="7.7" r=".9" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="loading" id="loading">
+    <div class="seed-spin"><i></i><i></i><i></i></div>
+    <p>Planting the commons…</p>
+  </div>
+
+  <nav class="rolebar" id="rolebar" aria-label="Filter residents by role"></nav>
+
+  <div class="zoomctl" aria-label="Zoom controls">
+    <button type="button" id="zoomIn" aria-label="Zoom in">+</button>
+    <span class="zoom-divider"></span>
+    <button type="button" id="zoomOut" aria-label="Zoom out">−</button>
+  </div>
+
+  <div class="hint" id="hint">
+    <span>Drag to look around</span><b></b><span id="hintZoom">Scroll to zoom</span><b></b><span>Tap anyone to meet them</span>
+  </div>
+
+  <section class="ticker" id="ticker" aria-live="polite">
+    <div class="ticker-badge"><i></i><span>LIVE</span></div>
+    <p id="tickerText">A quiet morning over Helios Fields. The first lamps are still glowing.</p>
+  </section>
+
+  <aside class="card" id="card" hidden>
+    <button type="button" class="card-close" id="cardClose" aria-label="Close resident card">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M6 18 18 6"/></svg>
+    </button>
+    <div class="card-head">
+      <canvas id="portrait" class="portrait" aria-hidden="true"></canvas>
+      <div class="card-id">
+        <span class="kicker" id="cardKicker">FARMER · 46</span>
+        <h2 id="cardName">—</h2>
+        <div class="where" id="cardWhere"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-5.3 7-11a7 7 0 1 0-14 0c0 5.7 7 11 7 11Z"/><circle cx="12" cy="10" r="2.4"/></svg><span>—</span></div>
+      </div>
+    </div>
+    <div class="doing" id="cardDoing">
+      <span class="doing-dot"></span><span id="cardDoingText">—</span>
+    </div>
+    <blockquote id="cardQuote">—</blockquote>
+    <div class="card-foot">
+      <button type="button" class="find" id="findCard">Find in the commons</button>
+      <span class="card-count" id="cardCount"></span>
+    </div>
+  </aside>
+
+  <aside class="about" id="about" hidden>
+    <button type="button" class="card-close" id="aboutClose" aria-label="Close about panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M6 18 18 6"/></svg>
+    </button>
+    <span class="kicker">SOLARA COMMONS · FIELD NOTES</span>
+    <h2>A small world, always in motion.</h2>
+    <p>Fifty-four neighbours live, work and wander across nine districts: farmers at Helios Fields, makers on Maker Row, engineers at the Sunwell Array, vendors in Heart Plaza, medics at Civic Hall, cops at the Watch House, and everyone else in between.</p>
+    <div class="about-grid">
+      <div><strong id="aboutRes">54</strong><span>residents</span></div>
+      <div><strong id="aboutDis">9</strong><span>districts</span></div>
+      <div><strong>Δ</strong><span>live simulation</span></div>
+    </div>
+    <p class="small">This is an interactive illustration — a diorama, not a game. Nothing here is scored, won, or lost. Time flows from a full morning through day, golden hour and night; residents walk the lanes, go to work, and take breaks in between. Tap anyone to read their note.</p>
+  </aside>
+
+  <div class="zoom-toast" id="zoomToast" aria-hidden="true">Pinch or use + − to zoom</div>
+  <div class="hover-tip" id="hoverTip" hidden></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1118">
+<title>Ashen Crown — Autonomous Medieval Life</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Spectral:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="stage" aria-label="Ashen Crown — an autonomous medieval valley simulation. Drag to pan, scroll or pinch to zoom, tap people and structures to inspect them."></canvas>
+<div class="vignette" aria-hidden="true"></div>
+<div class="mist" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="sigil" aria-hidden="true">
+      <svg viewBox="0 0 44 44"><path d="M8 31 6 14l9 7 7-12 7 12 9-7-2 17z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M10 35h24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="22" cy="27" r="2.2" fill="currentColor"/></svg>
+    </span>
+    <div>
+      <h1>Ashen Crown</h1>
+      <small>AUTONOMOUS MEDIEVAL LIFE · FROM NOTHING</small>
+    </div>
+  </div>
+
+  <div class="top-center">
+    <div class="reign-card">
+      <span class="reign-dot"></span>
+      <div>
+        <strong id="seasonLabel">Spring · Dawn</strong>
+        <small id="clockLabel">Year 1 · Day 1 · 08:00</small>
+      </div>
+    </div>
+    <div class="speed-group" role="group" aria-label="Simulation speed">
+      <button type="button" data-speed="0" title="Pause (Space)" aria-label="Pause">II</button>
+      <button type="button" data-speed="1" class="active" title="Normal speed (1)" aria-label="Normal speed">1×</button>
+      <button type="button" data-speed="2" title="Double speed (2)" aria-label="Double speed">2×</button>
+      <button type="button" data-speed="4" title="Fast (4)" aria-label="Fast speed">4×</button>
+    </div>
+  </div>
+
+  <div class="top-actions">
+    <button type="button" class="hud-btn m-only" id="toggleRealm" aria-label="Show realm panel">Realm</button>
+    <button type="button" class="hud-btn m-only" id="toggleChronicle" aria-label="Show chronicle">Chronicle</button>
+    <button type="button" class="hud-btn icon-only" id="resetCam" title="Reset view" aria-label="Reset view">
+      <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<aside class="panel realm-panel" id="realmPanel" aria-label="Realm overview">
+  <div class="panel-head">
+    <span>The Realm</span>
+    <button type="button" class="collapse-btn" data-collapse="realm" aria-label="Collapse realm panel">–</button>
+  </div>
+  <div class="era-block">
+    <span class="eyebrow">Current Age</span>
+    <strong id="eraName">Bare Hands</strong>
+    <div class="era-meter"><i id="eraBar"></i></div>
+    <small id="eraSub">Nothing yet discovered</small>
+  </div>
+  <div class="stat-grid">
+    <div class="stat"><span>Souls</span><strong id="statPop">—</strong></div>
+    <div class="stat"><span>Grain</span><strong id="statFood">—</strong></div>
+    <div class="stat"><span>Structures</span><strong id="statStructures">—</strong></div>
+    <div class="stat"><span>Plagued</span><strong id="statSick">—</strong></div>
+  </div>
+  <div class="clan-list" id="clanList"></div>
+  <div class="omen-line" id="omenLine">No feuds · No faith · 0 rites</div>
+</aside>
+
+<aside class="panel chronicle-panel" id="chroniclePanel" aria-label="Royal chronicle">
+  <div class="panel-head">
+    <span>The Royal Chronicle</span>
+    <button type="button" class="collapse-btn" data-collapse="chronicle" aria-label="Collapse chronicle panel">–</button>
+  </div>
+  <div class="chronicle-list" id="chronicleList"></div>
+</aside>
+
+<nav class="godbar" id="godBar" aria-label="Divine powers">
+  <span class="godbar-label">DIVINE HANDS</span>
+  <button type="button" class="power" data-power="plague" title="Plague: breathe a fever into the strongest band. It spreads by breath and touch.">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="7.4" r="1" fill="currentColor"/><circle cx="14" cy="7.4" r="1" fill="currentColor"/><path d="M8 19c1 1 7 1 8 0M9 14v4M15 14v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+    <span>Plague</span><i class="cool"></i>
+  </button>
+  <button type="button" class="power" data-power="drought" title="Drought: close the clouds and wither the harvest. Hunger starts wars.">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1M8 19h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+    <span>Drought</span><i class="cool"></i>
+  </button>
+  <button type="button" class="power" data-power="bounty" title="Bounty: warm rain and swelling grain for a season.">
+    <svg viewBox="0 0 24 24"><path d="M7 15a4 4 0 0 1 .2-8 5.3 5.3 0 0 1 10 1.1A3.5 3.5 0 0 1 17 15Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8.5 18.5 7.8 20M12 18.5l-.7 1.5M15.5 18.5l-.7 1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+    <span>Bounty</span><i class="cool"></i>
+  </button>
+  <button type="button" class="power" data-power="monolith" title="Monolith: drop an indestructible black obelisk on chosen ground. Watch cults and wars form around it.">
+    <svg viewBox="0 0 24 24"><path d="M10 20 12 4l2 16z" fill="currentColor"/><path d="M6 20h12M12 7.5v9" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round"/></svg>
+    <span>Monolith</span><i class="cool"></i>
+  </button>
+  <button type="button" class="power" data-power="smite" title="Lightning: call down a white bolt. The survivors will call it an omen.">
+    <svg viewBox="0 0 24 24"><path d="M13 3 6 13h5l-1 8 8-11h-5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+    <span>Lightning</span><i class="cool"></i>
+  </button>
+</nav>
+
+<div class="hint" id="hint">Drag to pan <b>·</b> Scroll or pinch to zoom <b>·</b> Tap a soul, structure or standing stone</div>
+<div class="toast" id="toast" hidden></div>
+
+<section class="inspector" id="inspector" aria-live="polite" hidden>
+  <button type="button" class="insp-close" id="inspClose" aria-label="Close inspector">
+    <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+  </button>
+  <div class="insp-head">
+    <span class="eyebrow" id="inspTitle">KIN-BAND · 46</span>
+    <h2 id="inspName">—</h2>
+    <div class="insp-sub"><span class="clan-dot" id="inspDot"></span><span id="inspSub">—</span></div>
+  </div>
+
+  <div class="tabs" id="inspTabs">
+    <button type="button" data-tab="mind" class="active">Mind</button>
+    <button type="button" data-tab="body">Body</button>
+    <button type="button" data-tab="lineage">Lineage</button>
+  </div>
+
+  <div data-panel="mind" class="insp-panel">
+    <div class="brain-card">
+      <canvas id="brainCanvas"></canvas>
+      <div class="brain-caption"><span id="brainAction">Awaiting thought…</span><span id="brainReward"></span></div>
+    </div>
+    <div class="insp-note">Live recurrent nervous system: 18 senses → 10 recurrent nodes → 8 action drives. Bright paths are firing; bright output is the chosen impulse.</div>
+    <div class="drives" id="drivesGrid"></div>
+  </div>
+
+  <div data-panel="body" class="insp-panel" hidden>
+    <div class="bars" id="vitalsBars"></div>
+    <div class="subhead">Inherited flesh</div>
+    <div class="bars compact" id="genomeBars"></div>
+    <div class="subhead">Possessions & marks</div>
+    <div class="gear" id="gearList"></div>
+  </div>
+
+  <div data-panel="lineage" class="insp-panel" hidden>
+    <div id="lineageBody"></div>
+    <div class="insp-actions">
+      <button type="button" class="act-btn" id="locateBtn">Locate on the map</button>
+      <button type="button" class="act-btn ghost" id="followBtn">Follow</button>
+    </div>
+  </div>
+
+  <div id="placeBody" hidden>
+    <p id="placeDesc"></p>
+    <div id="placeMeta"></div>
+    <div class="insp-actions">
+      <button type="button" class="act-btn" id="placeLocate">Move camera here</button>
+    </div>
+  </div>
+</section>
+
+<div class="loading" id="loading">
+  <div class="loading-crown" aria-hidden="true">
+    <svg viewBox="0 0 60 60"><path d="M12 42 9 21l12 9 9-17 9 17 12-9-3 21z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/></svg>
+  </div>
+  <strong>Shaping the valley</strong>
+  <span>Three kin-bands wake with empty hands.</span>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

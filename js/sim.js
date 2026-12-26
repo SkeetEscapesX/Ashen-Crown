@@ -1,0 +1,2283 @@
+// ASHEN CROWN — an autonomous medieval artificial-life simulation.
+// Everything in this file is simulation logic; rendering lives in render.js.
+
+export const WORLD_RADIUS = 45;
+export const WATER_Y = 0.22;
+export const MAX_POP = 64;
+export const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'];
+export const DAY_LENGTH = 150;
+export const SEASON_LENGTH = 120;
+export const ERA_NAMES = ['Bare Hands', 'First Sparks', 'Flint & Timber', 'Hearths & Furrows', 'Iron & Ash', 'Stone & Crown'];
+
+export function riverX(z) {
+  return -7 + Math.sin(z * 0.075) * 4.5 + Math.sin(z * 0.21) * 1.15;
+}
+
+export function heightAt(x, z) {
+  const base = 1.15 + Math.sin(x * 0.08) * 0.32 + Math.cos(z * 0.07) * 0.3 + Math.sin((x + z) * 0.05) * 0.24;
+  const hill = 2.35 * Math.exp(-((x - 25) ** 2 + (z + 24) ** 2) / 160);
+  const basin = -0.55 * Math.exp(-((x - 4) ** 2 + (z - 4) ** 2) / 280);
+  const d = Math.abs(x - riverX(z));
+  const river = 1.95 * Math.exp(-(d * d) / 11);
+  const edge = Math.max(0, Math.hypot(x, z) - 38) * 0.11;
+  return Math.max(-1.6, Math.min(4.7, base + hill + basin - river - edge));
+}
+
+export function groundHeight(x, z) {
+  return Math.max(heightAt(x, z), WATER_Y);
+}
+
+export function isWater(x, z) {
+  return heightAt(x, z) < WATER_Y - 0.04;
+}
+
+export function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+function smooth(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+const dist2 = (a, b) => { const dx = a.x - b.x, dz = a.z - b.z; return dx * dx + dz * dz; };
+
+// ---------------------------------------------------------------------------
+// Neural architecture: sparse recurrent network with reward-modulated Hebbian
+// traces, heritable topology and weight mutation.
+// ---------------------------------------------------------------------------
+
+export const BRAIN_IN = 18;
+export const BRAIN_HID = 10;
+export const BRAIN_OUT = 8;
+export const BRAIN_INPUTS = ['Hunger', 'Cold', 'Weariness', 'Fear', 'Pain', 'Dominance', 'Greed', 'Loyalty', 'Food', 'Wood', 'Stone', 'Ore', 'Threat', 'Water', 'Home', 'Dark', 'Crowd', 'Curiosity'];
+export const BRAIN_OUTPUTS = ['Forage', 'Gather', 'Rest', 'Socialize', 'Build', 'Craft', 'Attack', 'Flee'];
+export const BRAIN_ACTIONS = ['forage', 'gather', 'rest', 'socialize', 'build', 'craft', 'attack', 'flee'];
+
+class Brain {
+  constructor(blank = false) {
+    this.w1 = new Float32Array(BRAIN_HID * BRAIN_IN);
+    this.w2 = new Float32Array(BRAIN_HID * BRAIN_HID);
+    this.w3 = new Float32Array(BRAIN_OUT * BRAIN_HID);
+    this.b1 = new Float32Array(BRAIN_HID);
+    this.b3 = new Float32Array(BRAIN_OUT);
+    this.m1 = new Uint8Array(BRAIN_HID * BRAIN_IN);
+    this.m2 = new Uint8Array(BRAIN_HID * BRAIN_HID);
+    this.m3 = new Uint8Array(BRAIN_OUT * BRAIN_HID);
+    this.hidden = new Float32Array(BRAIN_HID);
+    this.prevHidden = new Float32Array(BRAIN_HID);
+    this.inputs = new Float32Array(BRAIN_IN);
+    this.outputs = new Float32Array(BRAIN_OUT);
+    this.scores = new Float32Array(BRAIN_OUT);
+    this.trace1 = new Float32Array(BRAIN_HID * BRAIN_IN);
+    this.trace3 = new Float32Array(BRAIN_OUT * BRAIN_HID);
+    this.rewardHistory = [];
+    this.age = 0;
+    if (!blank) this.randomize();
+  }
+
+  randomize() {
+    const g = gaussGen(this);
+    for (let i = 0; i < this.m1.length; i++) { this.m1[i] = Math.random() < 0.5 ? 1 : 0; this.w1[i] = this.m1[i] ? g() * 0.85 : 0; }
+    for (let i = 0; i < this.m2.length; i++) { this.m2[i] = Math.random() < 0.35 ? 1 : 0; this.w2[i] = this.m2[i] ? g() * 0.55 : 0; }
+    for (let i = 0; i < this.m3.length; i++) { this.m3[i] = Math.random() < 0.55 ? 1 : 0; this.w3[i] = this.m3[i] ? g() * 0.7 : 0; }
+    for (let i = 0; i < this.b1.length; i++) this.b1[i] = g() * 0.12;
+    for (let i = 0; i < this.b3.length; i++) this.b3[i] = g() * 0.16;
+  }
+
+  static childFrom(ma, mb, r) {
+    const b = new Brain(true);
+    // topology crossover + drift
+    for (let i = 0; i < b.m1.length; i++) {
+      const pick = r() < 0.5 ? ma.m1[i] : mb.m1[i];
+      b.m1[i] = r() < 0.035 ? 1 - pick : pick;
+      b.w1[i] = (pick ? (ma.w1[i] + mb.w1[i]) * 0.5 : 0) + (r() - 0.5) * 0.55 + gauss(r) * 0.16;
+      if (!b.m1[i]) b.w1[i] = 0;
+      b.w1[i] = clamp(b.w1[i], -3.2, 3.2);
+    }
+    for (let i = 0; i < b.m2.length; i++) {
+      const pick = r() < 0.5 ? ma.m2[i] : mb.m2[i];
+      b.m2[i] = r() < 0.045 ? 1 - pick : pick;
+      b.w2[i] = (pick ? (ma.w2[i] + mb.w2[i]) * 0.5 : 0) + (r() - 0.5) * 0.45 + gauss(r) * 0.12;
+      if (!b.m2[i]) b.w2[i] = 0;
+      b.w2[i] = clamp(b.w2[i], -3, 3);
+    }
+    for (let i = 0; i < b.m3.length; i++) {
+      const pick = r() < 0.5 ? ma.m3[i] : mb.m3[i];
+      b.m3[i] = r() < 0.035 ? 1 - pick : pick;
+      b.w3[i] = (pick ? (ma.w3[i] + mb.w3[i]) * 0.5 : 0) + (r() - 0.5) * 0.5 + gauss(r) * 0.14;
+      if (!b.m3[i]) b.w3[i] = 0;
+      b.w3[i] = clamp(b.w3[i], -3.2, 3.2);
+    }
+    for (let i = 0; i < b.b1.length; i++) b.b1[i] = ((r() < 0.5 ? ma.b1[i] : mb.b1[i]) + gauss(r) * 0.06);
+    for (let i = 0; i < b.b3.length; i++) b.b3[i] = ((r() < 0.5 ? ma.b3[i] : mb.b3[i]) + gauss(r) * 0.07);
+    b.age = Math.max(ma.age, mb.age) + 1;
+    return b;
+  }
+
+  forward(inputs) {
+    this.inputs.set(inputs);
+    const nextHidden = this.prevHidden || this.hidden;
+    for (let h = 0; h < BRAIN_HID; h++) {
+      let sum = this.b1[h] + this.w2.subarray(h * BRAIN_HID, h * BRAIN_HID + BRAIN_HID).reduce((s, w, j) => s + w * nextHidden[j], 0);
+      const off = h * BRAIN_IN;
+      for (let i = 0; i < BRAIN_IN; i++) sum += this.w1[off + i] * inputs[i];
+      this.hidden[h] = Math.tanh(sum * 0.9 + 0.08 * Math.sin(this.age + h));
+    }
+    for (let o = 0; o < BRAIN_OUT; o++) {
+      let sum = this.b3[o];
+      const off = o * BRAIN_HID;
+      for (let h = 0; h < BRAIN_HID; h++) sum += this.w3[off + h] * this.hidden[h];
+      this.outputs[o] = Math.tanh(sum);
+    }
+    // eligibility traces for one-step reward-modulated Hebbian update
+    for (let h = 0; h < BRAIN_HID; h++) {
+      for (let i = 0; i < BRAIN_IN; i++) {
+        const idx = h * BRAIN_IN + i;
+        this.trace1[idx] = this.trace1[idx] * 0.86 + this.hidden[h] * inputs[i] * 0.3;
+      }
+    }
+    for (let o = 0; o < BRAIN_OUT; o++) {
+      for (let h = 0; h < BRAIN_HID; h++) {
+        const idx = o * BRAIN_HID + h;
+        this.trace3[idx] = this.trace3[idx] * 0.86 + this.outputs[o] * this.hidden[h] * 0.3;
+      }
+    }
+    this.prevHidden.set(this.hidden);
+    this.age++;
+    return this.outputs;
+  }
+
+  reinforce(reward) {
+    if (!Number.isFinite(reward) || Math.abs(reward) < 0.001) return;
+    const r = clamp(reward, -8, 14);
+    const lr = 0.012;
+    for (let i = 0; i < this.w1.length; i++) {
+      if (!this.m1[i]) continue;
+      this.w1[i] = clamp(this.w1[i] + lr * r * this.trace1[i] * 6, -3.2, 3.2);
+    }
+    for (let i = 0; i < this.w3.length; i++) {
+      if (!this.m3[i]) continue;
+      this.w3[i] = clamp(this.w3[i] + lr * r * this.trace3[i] * 6, -3.2, 3.2);
+    }
+    this.rewardHistory.push({ r: +r.toFixed(2), age: this.age });
+    if (this.rewardHistory.length > 24) this.rewardHistory.shift();
+  }
+}
+
+function gauss(rnd) {
+  // Box–Muller using the supplied rng function
+  const u = Math.max(1e-7, rnd()), v = rnd();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+function gaussGen(obj) {
+  const r = () => Math.random();
+  return () => gauss(r);
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge, recipes and structures
+// ---------------------------------------------------------------------------
+
+export const TECHS = {
+  fire: {
+    name: 'First Flame', era: 1, reward: 58,
+    needs: { wood: 2, stone: 2 }, requires: [], context: 'any',
+    title: 'The First Flame',
+    text: 'Sparks leapt between struck stones and caught a nest of dry grass. For the first time the dark has an answer.',
+  },
+  tools: {
+    name: 'Flint & Timber', era: 2, reward: 44,
+    needs: { wood: 2, stone: 2 }, requires: ['fire'], context: 'any',
+    title: 'Flint & Timber',
+    text: 'A sharpened edge bound to a shaft. Hands become longer, and the forest begins to feed the hands that shape it.',
+  },
+  masonry: {
+    name: 'Dry-stone Building', era: 2, reward: 50,
+    needs: { stone: 3 }, requires: ['tools'], context: 'any',
+    title: 'The Dry-stone Wall',
+    text: 'Stones lock together without mortar, and a wall rises where the wind used to pass.',
+  },
+  pottery: {
+    name: 'Fired Clay', era: 3, reward: 52,
+    needs: { clay: 2, wood: 1 }, requires: ['fire'], context: 'fire',
+    title: 'Smoke from the Clay Dome',
+    text: 'River clay baked hard beside the embers. A kiln is possible now, and with it a hotter flame.',
+  },
+  farming: {
+    name: 'Seed Cultivation', era: 3, reward: 66,
+    needs: { food: 4 }, requires: ['tools'], context: 'river',
+    title: 'The First Furrow',
+    text: 'Spilled grain sprouted where the river dampened it. Someone noticed, and turned it into a furrow and a promise.',
+  },
+  hunting: {
+    name: 'Hidecraft', era: 3, reward: 50,
+    needs: { hide: 1 }, requires: ['tools'], context: 'any',
+    title: 'The First Hide Cloak',
+    text: 'A flint edge strips a pelt into a cloak. Winter is still cruel, but no longer certain.',
+  },
+  law: {
+    name: 'The Blood Law', era: 3, reward: 48,
+    needs: null, requires: ['fire'], context: 'social',
+    title: 'The First Law',
+    text: 'Beside the fire, a chief speaks the rules aloud: what belongs to the hand, the clan, and the dead.',
+  },
+  faith: {
+    name: 'Rites of the Standing Stones', era: 3, reward: 55,
+    needs: null, requires: ['fire'], context: 'stone',
+    title: 'The Standing Stones Listen',
+    text: 'A circle of dancers stamps the earth beside an old rune-carved stone. Lightning, harvest, death — all need a name.',
+  },
+  smelting: {
+    name: 'Iron Smelting', era: 4, reward: 86,
+    needs: { iron: 3, wood: 2 }, requires: ['pottery', 'masonry'], context: 'kiln',
+    title: 'Iron from the Kiln',
+    text: 'Red ore buried in charcoal glows and drips a bright, heavy bead. The age of stone begins to bend.',
+  },
+  forging: {
+    name: 'Forged Blades', era: 4, reward: 108,
+    needs: { iron: 2, wood: 2 }, requires: ['smelting'], context: 'kiln',
+    title: 'First Iron Blade Forged',
+    text: 'Hammer rings on stone. A blade is born from a red ingot, and every neighbour measures the smith with new eyes.',
+  },
+  warband: {
+    name: 'The Warband', era: 5, reward: 72,
+    needs: null, requires: ['forging', 'farming'], context: 'social',
+    title: 'The Warband Musters',
+    text: 'Shields are painted in the clan colour. The young are called by name, and plans are whispered for the next dry moon.',
+  },
+};
+export const TECH_ORDER = ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hunting', 'law', 'faith', 'smelting', 'forging', 'warband'];
+
+export const STRUCTURES = {
+  campfire: { name: 'campfire', needs: { wood: 2, stone: 1 }, radius: 1.8, req: ['fire'], title: 'A Hearth is Built', text: 'The first clan fire crackles inside its ring of stones.', lights: true, warm: 7 },
+  workshop: { name: 'workshop', needs: { wood: 4, stone: 2 }, radius: 2.6, req: ['tools'], title: 'A Roof Against the Sky', text: 'A lean-to workbench rises: timber posts, a hide awning, and a stone anvil-to-be.', },
+  farm: { name: 'farm', needs: { wood: 2, stone: 1 }, radius: 2.5, req: ['farming'], title: 'The First Furrow', text: 'Wooden furrows are cut beside the river and the first grain is pressed into wet earth.', farm: true },
+  kiln: { name: 'kiln', needs: { stone: 4, clay: 2, wood: 1 }, radius: 2.2, req: ['pottery'], title: 'Smoke Rises from the Kiln', text: 'A clay dome is stacked over hot coals. It will bake clay, then iron.', lights: true },
+  forge: { name: 'forge', needs: { stone: 3, iron: 2, wood: 1 }, radius: 2.5, req: ['forging'], title: 'The First Forge', text: 'Iron glows on the anvil while sparks scatter into the dark.', lights: true },
+  wall: { name: 'palisade', needs: { stone: 4, wood: 2 }, radius: 2.9, req: ['masonry'], title: 'A Wall is Raised', text: 'Sharpened stakes and rough stone bite into the earth to guard the clan.', },
+  shrine: { name: 'shrine', needs: { stone: 3, wood: 1 }, radius: 2.4, req: ['faith'], title: 'A Shrine of Standing Stones', text: 'A ring of stones and a pole of offerings face the old runes.', lights: true, warm: 4 },
+  keep: { name: 'stone keep', needs: { stone: 8, wood: 4, iron: 2 }, radius: 3.4, req: ['masonry', 'forging', 'faith'], title: 'A Stone Keep Stands', text: 'Mortared stone rises above the palisade, with arrow slits and a banner on its crown.', lights: true, warm: 8 },
+};
+
+export const CLAN_DEFS = [
+  { id: 'red', name: 'Red Hand', tint: '#a8443a', dark: '#5b241f', center: [-9, 4] },
+  { id: 'ash', name: 'Ash Ravens', tint: '#5f7287', dark: '#2d3948', center: [9, 5] },
+  { id: 'stag', name: 'Pale Stags', tint: '#c2a368', dark: '#65512f', center: [0, -10] },
+  { id: 'outlaw', name: 'Outlaws', tint: '#3c3542', dark: '#1c1822', center: [-28, -22], hidden: true },
+];
+
+const NAME_FIRST = ['Aldric', 'Bryn', 'Edda', 'Gorm', 'Hilda', 'Ivar', 'Mira', 'Osric', 'Runa', 'Torsten', 'Ysolde', 'Wulfric', 'Ansel', 'Bera', 'Cedric', 'Dagna', 'Eirik', 'Freya', 'Gareth', 'Hedda', 'Leofric', 'Morwen', 'Njal', 'Orla', 'Piers', 'Quenna', 'Rurik', 'Sigrid', 'Tobin', 'Ulla', 'Viggo', 'Wyn', 'Aelfric', 'Brunhild', 'Cuthbert', 'Dagny', 'Edmund', 'Fenna', 'Godric', 'Hrefna', 'Ingmar', 'Jorunn', 'Ketil', 'Linnet', 'Merek', 'Nesta', 'Odo', 'Pavia', 'Ragna', 'Snorri', 'Thea', 'Ulric', 'Verity', 'Wendel', 'Yara', 'Aeden', 'Bodil', 'Cnut', 'Dagmar', 'Ewan', 'Frida', 'Gunnar', 'Halldora', 'Ivar', 'Jorund', 'Kara', 'Lothar', 'Maren', 'Nori', 'Osk', 'Runa', 'Sven', 'Thora', 'Ulf', 'Vera', 'Wystan'];
+const NAME_EPITHET = ['the Quick', 'the Grey', 'the Wolf', 'the Unbowed', 'the Ashen', 'the Elder', 'the Far-Walked', 'the Keen', 'the Quiet', 'the Forge-Scarred', 'the Star-Called', 'the Heavy-Handed', 'the Raven-Eyed', 'the Hearth-Keeper'];
+const RUNESTONES = [{ x: -6, z: -5 }, { x: 8, z: 17 }, { x: 22, z: -4 }];
+
+export const WEAPONS = { club: { name: 'Club', bonus: 1.18 }, axe: { name: 'Flint Axe', bonus: 1.55 }, spear: { name: 'Spear', bonus: 1.7 }, sword: { name: 'Iron Blade', bonus: 2.35 } };
+
+export class AshenSim {
+  constructor(seed = 1379) {
+    this.seed = seed;
+    this.rng = mulberry32(seed);
+    this.rand = this.rng;
+    this.time = 0;
+    this.totalTime = 52;
+    this.year = 1;
+    this.day = 1;
+    this.seasonIndex = 0;
+    this.season = 'Spring';
+    this.hour = 8;
+    this.dayFactor = 1;
+    this.nightFactor = 0;
+    this.snowCover = 0;
+    this.frozen = false;
+    this.env = { dayFactor: 1, nightFactor: 0, season: 'Spring', seasonIndex: 0, winter: false, snowCover: 0, frozen: false, rain: 0, snow: 0, mud: 0, drought: false, bounty: false, hour: 8, temp: 12, fog: 0.012 };
+    this.weather = { precip: 0, precipTarget: 0, nextChange: 18, droughtT: 0, bountyT: 0, mud: 0 };
+    this.knows = new Set();
+    this.knowledge = new Map(); // id -> { discovererId, clan, time, discoveries }
+    this.milestones = new Set();
+    this.events = [];
+    this.eventId = 0;
+    this.era = 0;
+    this.structures = [];
+    this.structureId = 1;
+    this.monoliths = [];
+    this.monolithId = 1;
+    this.agents = [];
+    this.animals = [];
+    this.bones = [];
+    this.blood = [];
+    this.monolithEvents = new Map();
+    this.bloodId = 1;
+    this.boneId = 1;
+    this.uz = 0;
+    this.usedNames = new Set();
+    this.feuds = new Set();
+    this.religion = { rites: 0, cult: null, holyWars: 0 };
+    this.plague = { active: false, infected: 0, deaths: 0, name: null, started: 0 };
+    this.famineT = 0;
+    this.famineActive = false;
+    this.lastFamine = -999;
+    this.lastKingCheck = 0;
+    this.lastBirthEvent = -999;
+    this.lastDeathEvent = -999;
+    this.firstDeathLogged = false;
+    this.firstBirthLogged = false;
+    this.outlawLogged = false;
+    this.cooldowns = { plague: 0, drought: 0, bounty: 0, monolith: 0, smite: 0 };
+    this.bonuses = { gather: 1, growth: 1 };
+    this.spikeFor = 0;
+
+    this.clans = CLAN_DEFS.map(def => ({
+      ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
+      alive: true, pop: 0, food: 0, structures: 0, feuds: new Set(), lastSiteCheck: 0,
+    }));
+    this.clanMap = Object.fromEntries(this.clans.map(c => [c.id, c]));
+    this.clans.find(c => c.id === 'outlaw').hidden = true;
+    this.gatherNodes();
+    this.spawnInitialWorld();
+    this.updateCalendar(0);
+    this.updateWeather(0);
+    this.log('A Cold Spring', 'Three kin-bands wake beneath the pines with nothing but cold hands and empty bellies. No fire burns yet.', 'world', true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // World generation
+  // ---------------------------------------------------------------------------
+
+  addResource(kind, x, z, amount, regrow) {
+    x = clamp(x, -43, 43); z = clamp(z, -43, 43);
+    this.resources.push({
+      id: this.resources.length + 1, kind, x, z, y: groundHeight(x, z),
+      amount, max: amount, alive: amount > 0, regrow: regrow || 0, respawn: 0,
+      phase: this.rand() * 6.28, scale: 0.8 + this.rand() * 0.55,
+    });
+  }
+
+  gatherNodes() {
+    const r = this.rand;
+    this.resources = [];
+    const add = (kind, x, z, amount, regrow) => this.addResource(kind, x, z, amount, regrow);
+    const okLand = (x, z, riverGap = 3.1) => Math.hypot(x, z) < 43 && heightAt(x, z) > 0.42 && Math.abs(x - riverX(z)) > riverGap;
+
+    // pine groves and scattered woodland
+    const groves = [[-27, -5, 16], [-29, 16, 12], [-18, -24, 10], [26, 5, 13], [26, 26, 10], [7, -29, 15], [-12, -13, 10], [9, 30, 8], [-6, 27, 7], [34, -10, 7], [-14, 9, 9], [14, 10, 9], [-2, -17, 8], [13, -2, 6], [-13, -6, 6]];
+    for (const [gx, gz, count] of groves) {
+      let placed = 0, tries = 0;
+      while (placed < count && tries++ < count * 16) {
+        const a = r() * 6.28, rad = 1.6 + Math.sqrt(r()) * 6.4;
+        const x = gx + Math.cos(a) * rad, z = gz + Math.sin(a) * rad;
+        if (!okLand(x, z, 3.1)) continue;
+        add('tree', x, z, 9 + r() * 3, 52);
+        placed++;
+      }
+    }
+    // scattered trees for foraging walks
+    for (let i = 0; i < 26; i++) {
+      const x = (r() - 0.5) * 82, z = (r() - 0.5) * 82;
+      if (okLand(x, z, 3.4)) add('tree', x, z, 8 + r() * 3, 52);
+    }
+    // berry thickets close to each kin-band
+    const berries = [[-24, 15], [-19, 7], [-27, 6], [16, 16], [23, 10], [20, 4], [-1, -19], [6, -24], [-4, -26], [4, 8], [-12, 2], [13, 25], [-17, -6], [27, 18], [1, 17], [-31, -8], [30, -1], [11, -12]];
+    berries.forEach(([x, z]) => { if (heightAt(x, z) > 0.3) add('berry', x, z, 10 + r() * 4, 24); });
+    [[-22, 18], [18, 20], [3, -17], [-14, 13], [8, 16], [-28, 12], [24, 16], [0, -30], [-21, 4], [12, -16], [26, -2], [-5, 6], [-9, 10], [11, 9], [-5, -7], [3, -3], [7, 2], [-11, -12]].forEach(([x, z]) => { if (heightAt(x, z) > 0.3) add('berry', x, z, 10 + r() * 4, 24); });
+    // grain patches
+    const grains = [[1, 11], [5, 5], [-10, 1], [11, 22], [17, 29], [-17, -9], [22, 8], [-3, -14], [28, -10], [-24, 3], [8, -9], [16, 21]];
+    grains.forEach(([x, z]) => { if (heightAt(x, z) > 0.35) add('grain', x, z, 8 + r() * 3, 26); });
+    [[-6, 22], [20, -2], [-20, -18], [4, -6], [16, 6], [-15, 24], [25, 20], [-28, 18], [6, 1], [-5, -2], [12, 11], [-12, 1]].forEach(([x, z]) => { if (heightAt(x, z) > 0.35) add('grain', x, z, 8 + r() * 3, 26); });
+    // clay on the banks of the river
+    [-27, -15, -3, 9, 21, 31].forEach(zz => {
+      for (const side of [-1, 1]) {
+        if (r() < 0.25) continue;
+        const x = riverX(zz) + side * (2.7 + r() * 0.6), z = zz + (r() - 0.5) * 3;
+        if (Math.hypot(x, z) < 42) add('clay', x, z, 7 + r() * 2, 74);
+      }
+    });
+    // stone around every hearth-ground plus the northern crags
+    for (const c of CLAN_DEFS.slice(0, 3)) {
+      for (let i = 0; i < 3; i++) {
+        const a = r() * 6.28, rad = 4.5 + r() * 3.4;
+        const x = c.center[0] + Math.cos(a) * rad, z = c.center[1] + Math.sin(a) * rad;
+        if (heightAt(x, z) > 0.4) add('stone', x, z, 8 + r() * 2, 92);
+      }
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = r() * 6.28, rad = r() * 8;
+      const x = 24 + Math.cos(a) * rad, z = -22 + Math.sin(a) * rad;
+      if (okLand(x, z, 3.2)) add('stone', x, z, 10 + r() * 3, 92);
+    }
+    // iron in the north-east crags
+    for (let i = 0; i < 7; i++) {
+      const a = r() * 6.28, rad = r() * 7.5;
+      const x = 27 + Math.cos(a) * rad, z = -25 + Math.sin(a) * rad;
+      if (Math.hypot(x, z) < 43 && heightAt(x, z) > 0.6) add('iron', x, z, 7 + r() * 2, 170);
+    }
+    add('iron', 17.5, -24.5, 7, 170);
+    add('iron', 20, -20, 6, 170);
+    add('iron', -8, -16, 7, 170);
+    add('iron', 12, -8, 6, 170);
+    // neutral rune-carved standing stones
+    RUNESTONES.forEach((s, i) => {
+      const rn = { id: this.resources.length + 1, kind: 'runestone', x: s.x, z: s.z, y: groundHeight(s.x, s.z), amount: Infinity, max: Infinity, alive: true, regrow: 0, respawn: 0, phase: i * 2.1, scale: 1, index: i };
+      this.resources.push(rn);
+    });
+    this.runestones = this.resources.filter(r => r.kind === 'runestone');
+    // wild beasts
+    this.animals = [];
+    for (let i = 0; i < 16; i++) this.spawnAnimal();
+  }
+
+  spawnAnimal() {
+    let x = 0, z = 0, tries = 0;
+    do {
+      const a = this.rand() * 6.28, rad = 8 + this.rand() * 32;
+      x = Math.cos(a) * rad; z = Math.sin(a) * rad; tries++;
+    } while (tries < 30 && (heightAt(x, z) < 0.45 || Math.abs(x - riverX(z)) < 3.4));
+    const kind = this.rand() < 0.55 ? 'boar' : 'deer';
+    this.animals.push({
+      id: this.animals.length + 1 + Math.floor(this.rand() * 1000), kind, x, z, y: groundHeight(x, z),
+      facing: this.rand() * 6.28, health: kind === 'boar' ? 42 : 30, maxHealth: 42, alive: true,
+      speed: kind === 'boar' ? 1.08 : 1.3, timer: 0, tx: x, tz: z, phase: this.rand() * 6, respawn: 0, hide: 2,
+    });
+  }
+
+  freshName(sex) {
+    const r = this.rand;
+    for (let tries = 0; tries < 80; tries++) {
+      const first = NAME_FIRST[Math.floor(r() * NAME_FIRST.length)];
+      if (this.usedNames.has(first) && tries < 60) continue;
+      let name = first;
+      if (this.usedNames.has(first)) name = `${first} ${NAME_EPITHET[Math.floor(r() * NAME_EPITHET.length)]}`;
+      if (tries > 50) name = `${first} ${Math.floor(r() * 89 + 10)}`;
+      if (!this.usedNames.has(name)) { this.usedNames.add(name); return name; }
+    }
+    const n = `Wanderer ${this.usedNames.size + 1}`;
+    this.usedNames.add(n);
+    return n;
+  }
+
+  randomGenome(r = this.rand) {
+    const g = (base = 0.5, spread = 0.26) => clamp(base + gauss(r) * spread, 0.05, 0.98);
+    return {
+      muscle: g(0.5), height: g(0.5), diseaseResist: g(0.5), metabolism: g(0.5), fertility: g(0.52),
+      longevity: g(0.5), aggression: g(0.48), curiosity: g(0.5), sociability: g(0.5), dominance: g(0.48),
+      greed: g(0.45), loyalty: g(0.55), coldResist: g(0.48),
+    };
+  }
+
+  childGenome(ga, gb) {
+    const out = {};
+    for (const k of Object.keys(ga)) {
+      const base = (ga[k] + gb[k]) * 0.5;
+      out[k] = clamp(base + gauss(this.rand) * 0.075, 0.05, 0.98);
+    }
+    return out;
+  }
+
+  createAgent(opts) {
+    const r = this.rand;
+    const clan = this.clanMap[opts.clan] || this.clanMap.red;
+    const genome = opts.genome || this.randomGenome();
+    const sex = opts.sex || (r() < 0.5 ? 'f' : 'm');
+    const age = opts.age != null ? opts.age : 16 + r() * 20;
+    const brain = opts.brain || new Brain(false);
+    const clanCenter = clan.center;
+    const a = {
+      id: ++this.nextAgentId || (this.nextAgentId = 1),
+      name: opts.name || this.freshName(sex),
+      sex, clan: clan.id, genome, brain,
+      generation: opts.generation || 1,
+      parents: opts.parents || [], children: [],
+      x: opts.x != null ? opts.x : clanCenter[0] + (r() - 0.5) * 5,
+      z: opts.z != null ? opts.z : clanCenter[1] + (r() - 0.5) * 5,
+      y: 0, facing: r() * 6.28,
+      age, lifespan: 60 + genome.longevity * 28 + r() * 8,
+      health: 100, maxHealth: 100,
+      hunger: opts.hunger != null ? opts.hunger : 15 + r() * 22,
+      cold: opts.cold != null ? opts.cold : 6 + r() * 10,
+      stamina: 82 + r() * 18, fear: 0,
+      dominance: 20 + genome.dominance * 42 + r() * 8,
+      greed: 20 + genome.greed * 45 + r() * 8,
+      loyalty: 25 + genome.loyalty * 45 + r() * 8,
+      inv: { food: 1 + r() * 2, wood: 0, stone: 0, iron: 0, clay: 0, hide: 0 },
+      weapon: null, weaponPref: { club: 0, axe: 0, spear: 0, sword: 0 },
+      armor: 0, cloak: false,
+      knows: new Set(), discoveries: [], kills: 0, scars: 0, ritualCount: 0, tributes: 0,
+      title: '', cult: null, outlawT: 0,
+      action: 'idle', target: null, targetPoint: null, targetKey: null,
+      thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
+      pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
+      dead: false, deathCause: '', diedAt: 0, infection: 0, immune: 0, sickT: 0,
+      phase: r() * 6.28, walkSpeed: 0, lastChoice: 0, outputScores: null,
+      sensed: null, moving: false, sprinting: false, working: 0, visible: true,
+      sex, bornAt: this.time, isFounder: !opts.parents,
+    };
+    a.id = ++this.nextAgentId || (this.nextAgentId = 1);
+    if (!opts.name) a.name = this.freshName(sex);
+    else this.usedNames.add(a.name);
+    a.y = groundHeight(a.x, a.z);
+    this.agents.push(a);
+    return a;
+  }
+
+  spawnInitialWorld() {
+    // 12 blank-slate kin per band (mixed sexes, three of them young)
+    for (const clan of this.clans) {
+      if (clan.hidden) continue;
+      const r = this.rand;
+      for (let i = 0; i < 12; i++) {
+        const sex = i % 2 === 0 ? 'f' : 'm';
+        const age = i >= 10 ? 8 + r() * 3 : 16 + r() * 10;
+        const ang = r() * 6.28, rad = 1.2 + r() * 3.1;
+        let x = clan.center[0] + Math.cos(ang) * rad, z = clan.center[1] + Math.sin(ang) * rad;
+        if (isWater(x, z)) { x += 4 * Math.sign(x - riverX(z)); }
+        const a = this.createAgent({ clan: clan.id, x, z, sex, age, generation: 1, hunger: 18 + r() * 25 });
+        a.inv.food = 1.5 + r() * 2;
+        a.dead = false;
+      }
+    }
+    this.agentSeq = this.agents.length;
+    this.assignChiefs(true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Logging, knowledge and environment
+  // ---------------------------------------------------------------------------
+
+  log(title, text, type = 'note', important = false) {
+    const e = { id: ++this.eventId, title, text, type, important, time: this.time, day: this.day, year: this.year, season: this.season };
+    this.events.push(e);
+    if (this.events.length > 160) this.events.shift();
+    return e;
+  }
+
+  first(key, fn) {
+    if (this.milestones.has(key)) return false;
+    this.milestones.add(key);
+    fn();
+    return true;
+  }
+
+  updateCalendar(dt) {
+    this.totalTime += dt;
+    const yearLen = SEASON_LENGTH * 4;
+    this.year = 1 + Math.floor(this.time / (DAY_LENGTH * 12));
+    this.day = 1 + Math.floor(this.time / DAY_LENGTH);
+    const seasonPos = this.totalTime % yearLen;
+    this.seasonIndex = Math.floor(seasonPos / SEASON_LENGTH) % 4;
+    this.season = SEASONS[this.seasonIndex];
+    const dayPos = (this.totalTime % DAY_LENGTH) / DAY_LENGTH;
+    this.hour = dayPos * 24;
+    const h = this.hour;
+    const dayF = smooth(5.4, 7.8, h) * (1 - smooth(18.2, 20.6, h));
+    this.dayFactor = dayF;
+    this.nightFactor = 1 - dayF;
+    const winter = this.seasonIndex === 3;
+    const targetSnow = winter ? 1 : 0;
+    this.snowCover += (targetSnow - this.snowCover) * Math.min(1, dt * 0.22);
+    this.frozen = winter && this.snowCover > 0.42;
+    const temp = winter ? -6 + (1 - this.nightFactor) * 4 : this.seasonIndex === 2 ? 8 : this.seasonIndex === 1 ? 21 : 13;
+    Object.assign(this.env, {
+      dayFactor: this.dayFactor, nightFactor: this.nightFactor, season: this.season, seasonIndex: this.seasonIndex,
+      winter, snowCover: this.snowCover, frozen: this.frozen, hour: this.hour, temp,
+    });
+  }
+
+  updateWeather(dt) {
+    const w = this.weather;
+    w.droughtT = Math.max(0, w.droughtT - dt);
+    w.bountyT = Math.max(0, w.bountyT - dt);
+    w.nextChange -= dt;
+    if (w.nextChange <= 0) {
+      w.nextChange = 16 + this.rand() * 26;
+      if (w.droughtT > 0 || this.frozen) w.precipTarget = 0;
+      else {
+        const bias = [0.36, 0.2, 0.46, 0.05][this.seasonIndex];
+        w.precipTarget = this.rand() < bias ? 0.45 + this.rand() * 0.5 : 0;
+      }
+    }
+    const target = w.droughtT > 0 ? 0.0 : clamp(w.precipTarget + (w.bountyT > 0 ? 0.18 : 0), 0, 1);
+    w.precip += (target - w.precip) * Math.min(1, dt * 0.5);
+    const rain = this.seasonIndex === 3 ? 0 : (this.frozen ? 0 : w.precip);
+    const snow = this.seasonIndex === 3 ? Math.max(0.15, w.precip * 0.9 + 0.18) : 0;
+    const mudTarget = clamp(w.precip * 1.15 + (this.seasonIndex === 2 ? 0.16 : 0) - (this.frozen ? 0.25 : 0), 0, 1);
+    w.mud += (mudTarget - w.mud) * Math.min(1, dt * 0.35);
+    this.env.rain = rain; this.env.snow = snow; this.env.mud = w.mud;
+    this.env.drought = w.droughtT > 0; this.env.bounty = w.bountyT > 0;
+    this.env.fog = 0.011 + snow * 0.018 + rain * 0.006 + this.nightFactor * 0.006;
+    this.env.wet = rain > 0.15;
+  }
+
+  getWeatherLabel() {
+    const h = this.hour;
+    let tod = h < 5 ? 'Night' : h < 8 ? 'Dawn' : h < 12 ? 'Morning' : h < 17 ? 'Midday' : h < 20.5 ? 'Dusk' : 'Night';
+    if (this.weather.droughtT > 0) tod = 'Drought';
+    else if (this.weather.bountyT > 0) tod = 'Bounty';
+    else if (this.env.snow > 0.25) tod = 'Snowfall';
+    else if (this.env.rain > 0.2) tod = 'Rain';
+    else if (this.weather.mud > 0.35) tod = 'Mud';
+    return `${this.season} · ${tod}`;
+  }
+
+  eraInfo() {
+    let era = 0;
+    if (this.knows.has('fire')) era = 1;
+    if (this.knows.has('tools')) era = 2;
+    if (this.knows.has('farming') || this.knows.has('pottery') || this.knows.has('hunting')) era = 3;
+    if (this.knows.has('smelting') || this.knows.has('forging')) era = 4;
+    if (this.knows.has('warband') || this.structures.some(s => s.type === 'keep' && s.built)) era = 5;
+    this.era = era;
+    return { era, name: ERA_NAMES[era] };
+  }
+
+  addReward(agent, amount, spike = false) {
+    agent.pendingReward = clamp(agent.pendingReward + amount, -15, 45);
+    if (spike) {
+      agent.dopamine = Math.min(1, agent.dopamine + 0.9);
+      agent.totalReward += Math.max(0, amount);
+      this.spikeFor = agent.id;
+      this.lastSpikeAt = this.time;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Discovery, crafting and construction
+  // ---------------------------------------------------------------------------
+
+  hasStructure(clanId, type, builtOnly = false) {
+    return this.structures.some(s => s.clan === clanId && s.type === type && (!builtOnly || s.built));
+  }
+
+  activeSite(clanId) {
+    return this.structures.find(s => s.clan === clanId && !s.built) || null;
+  }
+
+  canSeeNearest(agent, kind, maxDist = 60) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const n of this.resources) {
+      if (n.kind !== kind || !n.alive || n.amount <= 0.05) continue;
+      const d = (n.x - agent.x) ** 2 + (n.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  }
+
+  nearestFood(agent, maxDist = 60) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const n of this.resources) {
+      if (!n.alive || n.amount <= 0.05) continue;
+      if (n.kind !== 'berry' && n.kind !== 'grain') continue;
+      const d = (n.x - agent.x) ** 2 + (n.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    for (const s of this.structures) {
+      if (!s.built || s.type !== 'farm') continue;
+      const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  nextUnknownTech() {
+    for (const id of TECH_ORDER) {
+      if (this.knows.has(id)) continue;
+      const t = TECHS[id];
+      if (t.requires.every(req => this.knows.has(req))) return { id, tech: t };
+    }
+    return null;
+  }
+
+  techForClanNext(clanId) {
+    const unk = this.nextUnknownTech();
+    return unk ? unk : null;
+  }
+
+  desiredGather(agent) {
+    const site = this.activeSite(agent.clan);
+    const order = ['wood', 'stone', 'iron', 'clay'];
+    const kindFor = { wood: 'tree', stone: 'stone', iron: 'iron', clay: 'clay' };
+    // 1. Active construction site's missing materials first
+    if (site) {
+      for (const k of order) {
+        if ((site.needs[k] || 0) > (site.have[k] || 0) && agent.inv[k] < (site.needs[k] || 0) - (site.have[k] || 0)) return { kind: kindFor[k], material: k };
+      }
+    }
+    // 2. The next recipe that this clan can attempt
+    const next = this.nextUnknownTech();
+    if (next) {
+      const t = next.tech;
+      // if context is 'stone' and no runestone discovered? stone context is always available; just gather any needs
+      if (t.needs) {
+        for (const k of Object.keys(t.needs)) {
+          if ((agent.inv[k] || 0) < t.needs[k]) {
+            if (k === 'hide') return { kind: 'animal', material: 'hide' };
+            if (kindFor[k]) return { kind: kindFor[k], material: k };
+          }
+        }
+      }
+    }
+    // 3. Basic stockpile for the next structure the clan will want
+    if (!this.knows.has('fire')) return { kind: 'wood', material: 'wood' };
+    if (this.knows.has('tools') && !this.hasStructure(agent.clan, 'workshop', true)) return { kind: agent.inv.wood < 2 ? 'tree' : 'stone', material: agent.inv.wood < 2 ? 'wood' : 'stone' };
+    // 4. otherwise hunt hide or collect clay for future recipes
+    if (this.knows.has('fire') && !agent.cloak) return { kind: 'animal', material: 'hide' };
+    return { kind: 'clay', material: 'clay' };
+  }
+
+  tryDiscovery(agent) {
+    for (const id of TECH_ORDER) {
+      if (this.knows.has(id)) continue;
+      const t = TECHS[id];
+      if (!t.requires.every(req => this.knows.has(req))) continue;
+      const hasMats = !t.needs || Object.entries(t.needs).every(([k, n]) => (agent.inv[k] || 0) >= n);
+      if (!hasMats) continue;
+      let ok = true;
+      if (t.context === 'fire') ok = this.nearStructure(agent, ['campfire', 'forge', 'kiln'], 7);
+      else if (t.context === 'kiln') ok = this.nearStructure(agent, ['kiln', 'forge'], 8);
+      else if (t.context === 'river') ok = Math.abs(agent.x - riverX(agent.z)) < 7.5;
+      else if (t.context === 'stone') ok = this.nearestRune(agent, 8) != null;
+      else if (t.context === 'social') ok = this.nearClanmates(agent, 6, 1) >= 1 && this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 9);
+      if (!ok) continue;
+      const base = t.context === 'any' ? 0.34 : 0.28;
+      const chance = base * (0.55 + agent.genome.curiosity * 0.95);
+      if (this.rand() > chance) continue;
+      // consume materials
+      if (t.needs) for (const [k, n] of Object.entries(t.needs)) agent.inv[k] = Math.max(0, agent.inv[k] - n);
+      this.discoverTech(id, agent);
+      return true;
+    }
+    return false;
+  }
+
+  discoverTech(id, agent) {
+    const t = TECHS[id];
+    this.knows.add(id);
+    this.knowledge.set(id, { discovererId: agent.id, discoverer: agent.name, clan: agent.clan, time: this.time, day: this.day, year: this.year });
+    agent.discoveries.push({ id, time: this.time, day: this.day });
+    this.log(t.title, `${agent.name} of the ${this.clanMap[agent.clan].name} discovers ${t.name}. ${t.text}`, id, true);
+    this.addReward(agent, t.reward, true);
+    agent.actionTimer = 0.6;
+    this.eraInfo();
+    // Every clan, including the discoverer's, will now want the structures unlocked by this knowledge.
+    if (id === 'fire') this.log('Sparks in the Dark', 'The clans have learned to kindle flame. Huts will warm, and the night will no longer own the valley.', 'fire');
+  }
+
+  nearStructure(agent, types, maxDist) {
+    for (const s of this.structures) {
+      if (!s.built || !types.includes(s.type)) continue;
+      const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
+      if (d < maxDist * maxDist) return s;
+    }
+    return null;
+  }
+
+  nearestRune(agent, maxDist) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const r of this.runestones) {
+      const d = (r.x - agent.x) ** 2 + (r.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = r; }
+    }
+    for (const m of this.monoliths) {
+      const d = (m.x - agent.x) ** 2 + (m.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = m; }
+    }
+    return best;
+  }
+
+  nearClanmates(agent, radius, excludeSelf = 1) {
+    let count = 0;
+    for (const o of this.agents) {
+      if (o === agent || o.dead) continue;
+      if (o.clan !== agent.clan) continue;
+      const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
+      if (d < radius * radius) count++;
+    }
+    return Math.max(0, count - (excludeSelf ? 1 : 0));
+  }
+
+  craftEquipment(agent) {
+    // Make the best tool the age allows, then consume materials and add a reward.
+    const inv = agent.inv;
+    let made = false;
+    if (this.knows.has('forging') && inv.iron >= 2 && inv.wood >= 1 && (!agent.weapon || WEAPONS[agent.weapon].bonus < WEAPONS.sword.bonus)) {
+      inv.iron -= 2; inv.wood -= 1; agent.weapon = 'sword'; agent.weaponPref.sword++; made = true;
+      this.first('first_blade', () => this.log('First Iron Blade Forged', `${agent.name} hammers a red ingot into the first iron blade of the valley.`, 'iron', true));
+      this.addReward(agent, 22, true);
+    } else if (this.knows.has('forging') && inv.iron >= 2 && agent.armor < 1) {
+      inv.iron -= 2; agent.armor = 1; made = true; this.addReward(agent, 10);
+    } else if (this.knows.has('tools') && inv.wood >= 1 && inv.stone >= 1) {
+      const choices = ['axe', 'spear', 'club'];
+      const want = choices[Math.floor(this.rand() * choices.length)];
+      if (!agent.weapon || WEAPONS[want].bonus > WEAPONS[agent.weapon].bonus) {
+        inv.wood -= 1; inv.stone -= 1; agent.weapon = want; agent.weaponPref[want]++; made = true; this.addReward(agent, 4);
+      }
+    }
+    if (this.knows.has('hunting') && inv.hide >= 1 && !agent.cloak) {
+      inv.hide -= 1; agent.cloak = true; made = true; this.addReward(agent, 6);
+    }
+    if (made) agent.actionTimer = 0.2;
+    return made;
+  }
+
+  completeStructure(s) {
+    s.built = true; s.progress = 1; s.version++;
+    const meta = STRUCTURES[s.type];
+    const clan = this.clanMap[s.clan];
+    this.first(`struct_${s.type}`, () => {
+      this.log(meta.title, `${meta.text} (${clan.name})`, 'build', true);
+      if (s.type === 'keep') this.log('Iron Crown Rising', 'Mortared stone now overlooks the valley. Whoever commands the keep commands the roads.', 'build', true);
+    });
+    for (const a of this.agents) {
+      if (a.dead || a.clan !== s.clan) continue;
+      const d = (a.x - s.x) ** 2 + (a.z - s.z) ** 2;
+      if (d < 144) this.addReward(a, 3.5);
+    }
+    if (s.type === 'shrine') {
+      this.religion.rites += 3;
+    }
+    if (clan.leaderId) {
+      const leader = this.agent(clan.leaderId);
+      if (leader) this.addReward(leader, 10, true);
+    }
+  }
+
+  wantedStructure(clanId) {
+    const has = (t) => this.hasStructure(clanId, t, true) || this.structures.some(s => s.clan === clanId && s.type === t);
+    if (this.knows.has('fire') && !has('campfire')) return 'campfire';
+    if (this.knows.has('tools') && !has('workshop')) return 'workshop';
+    if (this.knows.has('farming') && !has('farm')) return 'farm';
+    if (this.knows.has('pottery') && !has('kiln')) return 'kiln';
+    if (this.knows.has('smelting') && !has('forge')) return 'forge';
+    if (this.knows.has('masonry') && !has('wall')) return 'wall';
+    if (this.knows.has('faith') && this.knows.has('masonry') && !has('shrine')) return 'shrine';
+    if (this.knows.has('forging') && this.knows.has('masonry') && has('wall') && has('shrine') && has('forge') && has('farm') && !has('keep')) return 'keep';
+    return null;
+  }
+
+  siteIsFree(x, z, radius, clanId) {
+    if (Math.hypot(x, z) > 42.5) return false;
+    if (heightAt(x, z) < 0.5) return false;
+    for (const s of this.structures) {
+      if (s.clan === clanId) continue;
+      if (Math.hypot(s.x - x, s.z - z) < radius + (STRUCTURES[s.type].radius || 2)) return false;
+    }
+    for (const r of this.resources) {
+      if (r.kind === 'tree' || r.kind === 'stone' || r.kind === 'iron' || r.kind === 'clay' || r.kind === 'runestone') {
+        if (Math.hypot(r.x - x, r.z - z) < radius * 0.62) return false;
+      }
+    }
+    for (const c of this.clans) {
+      if (c.hidden || c.id === clanId) continue;
+      if (Math.hypot(c.center[0] - x, c.center[1] - z) < radius + 3.5) return false;
+    }
+    return true;
+  }
+
+  pickSite(clan, type) {
+    const radius = STRUCTURES[type].radius;
+    const r = this.rand;
+    const cx = clan.center[0], cz = clan.center[1];
+    if (type === 'farm') {
+      let best = null, bestScore = Infinity;
+      for (let tries = 0; tries < 120; tries++) {
+        const a = r() * 6.28, rad = 5 + r() * 17;
+        const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+        const gap = Math.abs(x - riverX(z));
+        if (gap < 3.6 || gap > 9.5 || !this.siteIsFree(x, z, radius, clan.id)) continue;
+        const score = rad + gap * 0.5;
+        if (score < bestScore) { bestScore = score; best = { x, z }; }
+      }
+      if (best) return best;
+    }
+    if (type === 'shrine') {
+      let anchor = null, bestD = Infinity;
+      const targets = this.monoliths.length ? [...this.monoliths, ...this.runestones] : this.runestones;
+      for (const t of targets) {
+        const d = (t.x - cx) ** 2 + (t.z - cz) ** 2;
+        if (d < bestD) { bestD = d; anchor = t; }
+      }
+      if (anchor) {
+        for (let tries = 0; tries < 40; tries++) {
+          const a = r() * 6.28, rad = 3.4 + r() * 4.2;
+          const x = anchor.x + Math.cos(a) * rad, z = anchor.z + Math.sin(a) * rad;
+          if (this.siteIsFree(x, z, radius, clan.id)) return { x, z };
+        }
+      }
+    }
+    // ring search around the camp
+    let fallback = null;
+    for (let step = 0; step < 60; step++) {
+      const ring = Math.floor(step / 10);
+      const a = (step / 10) * Math.PI * 2 + r() * 0.6;
+      const rad = 5.4 + ring * 2.2;
+      const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+      if (this.siteIsFree(x, z, radius, clan.id)) {
+        if (type === 'campfire' && Math.hypot(x - cx, z - cz) < 6) return { x, z };
+        if (!fallback || (type === 'wall' && Math.hypot(x - cx, z - cz) < 11)) fallback = { x, z };
+        if (type !== 'wall') return { x, z };
+      }
+    }
+    if (fallback) return fallback;
+    for (let tries = 0; tries < 80; tries++) {
+      const a = r() * 6.28, rad = 4 + r() * 14;
+      const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+      if (heightAt(x, z) > 0.35) return { x, z };
+    }
+    return { x: cx + 3, z: cz + 3 };
+  }
+
+  createSite(clan, type) {
+    const meta = STRUCTURES[type];
+    const spot = this.pickSite(clan, type);
+    const s = {
+      id: this.structureId++, type, clan: clan.id, x: spot.x, z: spot.z, y: groundHeight(spot.x, spot.z),
+      needs: { ...meta.needs }, have: Object.fromEntries(Object.keys(meta.needs).map(k => [k, 0])),
+      built: false, progress: 0, version: 1, createdAt: this.time, workers: new Set(),
+      near: null,
+    };
+    if (type === 'shrine') {
+      const targets = this.monoliths.length ? [...this.monoliths, ...this.runestones] : this.runestones;
+      let best = null, bd = 18 * 18;
+      for (const t of targets) { const d = (t.x - s.x) ** 2 + (t.z - s.z) ** 2; if (d < bd) { bd = d; best = t; } }
+      s.near = best;
+    }
+    this.structures.push(s);
+    return s;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Agent helpers: senses, brain, drives
+  // ---------------------------------------------------------------------------
+
+  agent(id) { return this.agents.find(a => a.id === id); }
+  clanOf(a) { return this.clanMap[a.clan]; }
+  isHostile(a, b) {
+    if (!b || b.dead || a === b) return false;
+    if (a.clan === b.clan) return false;
+    if (a.clan === 'outlaw' || b.clan === 'outlaw') return true;
+    const key = [a.clan, b.clan].sort().join('|');
+    return this.feuds.has(key);
+  }
+  setFeud(a, b, on) {
+    const key = [a, b].sort().join('|');
+    if (on) this.feuds.add(key); else this.feuds.delete(key);
+  }
+
+  nearestHostile(agent, maxDist) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const o of this.agents) {
+      if (o.dead || o === agent) continue;
+      if (!this.isHostile(agent, o) && !(o.action === 'attack' && o.target === agent)) continue;
+      const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = o; }
+    }
+    return best;
+  }
+
+  nearestAnimal(agent, maxDist) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const an of this.animals) {
+      if (!an.alive) continue;
+      const d = (an.x - agent.x) ** 2 + (an.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = an; }
+    }
+    return best;
+  }
+
+  nearestClanmate(agent, maxDist, preferMate = false) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const o of this.agents) {
+      if (o.dead || o === agent || o.clan !== agent.clan) continue;
+      if (preferMate) {
+        if (o.sex === agent.sex || o.age < 16 || agent.age < 16 || o.mateCd > 0 || agent.mateCd > 0) continue;
+      }
+      const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = o; }
+    }
+    return best;
+  }
+
+  worldNearestWater(x, z) { return Math.abs(x - riverX(z)); }
+
+  sense(agent) {
+    const food = this.nearestFood(agent, 28);
+    const wood = this.canSeeNearest(agent, 'tree', 26);
+    const stone = this.canSeeNearest(agent, 'stone', 26);
+    const ore = this.canSeeNearest(agent, 'iron', 26);
+    const threat = this.nearestHostile(agent, 13);
+    const mate = this.nearestClanmate(agent, 16, true);
+    const home = this.clanOf(agent);
+    const homeD = home ? Math.hypot(agent.x - home.center[0], agent.z - home.center[1]) : 30;
+    const waterD = this.worldNearestWater(agent.x, agent.z);
+    let crowd = 0;
+    for (const o of this.agents) {
+      if (o.dead || o === agent) continue;
+      if ((o.x - agent.x) ** 2 + (o.z - agent.z) ** 2 < 20) crowd++;
+    }
+    const prox = (obj, range) => obj ? clamp(1 - Math.sqrt((obj.x - agent.x) ** 2 + (obj.z - agent.z) ** 2) / range, 0, 1) : 0;
+    const inputs = new Float32Array(BRAIN_IN);
+    inputs[0] = agent.hunger / 100;
+    inputs[1] = agent.cold / 100;
+    inputs[2] = 1 - agent.stamina / 100;
+    inputs[3] = agent.fear / 100;
+    inputs[4] = 1 - agent.health / 100;
+    inputs[5] = agent.dominance / 100;
+    inputs[6] = agent.greed / 100;
+    inputs[7] = agent.loyalty / 100;
+    inputs[8] = prox(food, 28);
+    inputs[9] = prox(wood, 26);
+    inputs[10] = prox(stone, 26);
+    inputs[11] = prox(ore, 26);
+    inputs[12] = prox(threat, 13);
+    inputs[13] = clamp(1 - waterD / 12, 0, 1);
+    inputs[14] = clamp(1 - homeD / 26, 0, 1);
+    inputs[15] = this.nightFactor;
+    inputs[16] = clamp(crowd / 6, 0, 1);
+    inputs[17] = agent.genome.curiosity;
+    agent.sensed = { food, wood, stone, ore, threat, mate, homeD, waterD, crowd, inputs };
+    return agent.sensed;
+  }
+
+  actionBias(agent, s) {
+    const inv = agent.inv;
+    const hungry = agent.hunger / 100, cold = agent.cold / 100, tired = 1 - agent.stamina / 100;
+    const sick = agent.infection > 0 ? 1 : 0;
+    const site = this.activeSite(agent.clan);
+    const siteNeed = site ? Object.keys(site.needs).some(k => site.have[k] < site.needs[k]) : false;
+    const hasSiteMats = site ? Object.keys(site.needs).some(k => site.have[k] < site.needs[k] && inv[k] > 0.3) : false;
+    let missingMats = false;
+    const nextTech = this.nextUnknownTech();
+    if (nextTech && nextTech.tech.needs) {
+      missingMats = Object.entries(nextTech.tech.needs).some(([k, n]) => (inv[k] || 0) < n);
+    }
+    if (!this.knows.has('fire')) missingMats = inv.wood < 2 || inv.stone < 2;
+    if (this.activeSite(agent.clan) && !hasSiteMats) missingMats = true;
+    const nearFire = this.nearStructure(agent, ['campfire', 'kiln', 'forge', 'shrine'], 4.5) != null;
+    const hasFireOwn = this.hasStructure(agent.clan, 'campfire', true);
+    const weapon = agent.weapon ? WEAPONS[agent.weapon].bonus : 1;
+    // is this agent able to try a discovery?
+    let craftChance = 0;
+    for (const id of TECH_ORDER) {
+      if (this.knows.has(id)) continue;
+      const t = TECHS[id];
+      if (!t.requires.every(k => this.knows.has(k))) continue;
+      const mats = !t.needs || Object.entries(t.needs).every(([k, n]) => (inv[k] || 0) >= n);
+      if (!mats) continue;
+      let ctx = true;
+      if (t.context === 'fire') ctx = nearFire;
+      else if (t.context === 'kiln') ctx = this.nearStructure(agent, ['kiln', 'forge'], 7) != null;
+      else if (t.context === 'river') ctx = s.waterD < 7;
+      else if (t.context === 'stone') ctx = this.nearestRune(agent, 8) != null;
+      else if (t.context === 'social') ctx = this.nearClanmates(agent, 6) >= 1 && this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 9) != null;
+      if (ctx) { craftChance = 1; break; }
+    }
+    const siteMissingGather = site && siteNeed;
+    const hasGearMats = (this.knows.has('tools') && inv.wood >= 1 && inv.stone >= 1 && (!agent.weapon || weapon < 1.5)) || (this.knows.has('hunting') && inv.hide >= 1 && !agent.cloak) || (this.knows.has('forging') && inv.iron >= 2);
+    const runeNear = this.nearestRune(agent, 7) != null;
+    const aggr = agent.genome.aggression + (agent.clan === 'outlaw' ? 0.25 : 0) + (this.feuds.size ? 0.15 : 0);
+    return [
+      hungry * 1.35 + (inv.food < 1 ? 0.45 : 0) + (s.food ? 0.42 : 0) + 0.14 + (agent.hunger > 70 ? 0.35 : 0), // forage
+      (siteMissingGather ? 0.4 : 0) + (site && site.type === 'campfire' ? 0.3 : 0) + (missingMats ? 0.62 : 0) + (agent.greed / 100) * 0.2 + (hasSiteMats ? 0.24 : 0) + 0.1, // gather
+      cold * 0.52 + tired * 0.34 + (1 - agent.health / 100) * 0.24 + (nearFire ? 0.5 : 0.04) + (hasFireOwn && !nearFire ? 0.12 : 0) - (hungry > 0.62 ? 0.45 : 0) + sick * 0.15, // rest
+      (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0), // socialize
+      (site ? 0.86 : 0) + (hasSiteMats ? 0.6 : 0) + (siteNeed && inv.wood + inv.stone + inv.iron + inv.clay > 0 ? 0.28 : 0) + (agent.loyalty / 100 * 0.08) + (cold > 0.35 && site ? 0.12 : 0) + (site && site.type === 'campfire' ? 0.75 : 0), // build
+      craftChance * 0.82 + (hasGearMats ? 0.3 : 0) + agent.genome.curiosity * 0.2 + (nearFire ? 0.08 : 0) + 0.06, // craft
+      aggr * 0.62 + agent.dominance / 100 * 0.26 + (s.threat ? 0.45 : 0) + (agent.weapon ? 0.22 : 0) + (hungry > 0.55 ? 0.16 : 0) + (this.knows.has('tools') ? 0.1 : 0), // attack
+      agent.fear / 100 * 1.05 + (s.threat ? 0.7 : 0) + (agent.health < 38 ? 0.5 : 0) + (sick ? 0.15 : 0) + (agent.clan === 'outlaw' ? 0.06 : 0), // flee
+    ];
+  }
+
+  chooseAction(agent) {
+    const s = this.sense(agent);
+    // Apply accumulated reward to the previous policy step.
+    if (agent.pendingReward > 0.02 || agent.pendingReward < -0.02) {
+      agent.brain.reinforce(agent.pendingReward);
+      agent.lastReward = agent.pendingReward;
+      agent.pendingReward = 0;
+    }
+    const outputs = agent.brain.forward(s.inputs);
+    const bias = this.actionBias(agent, s);
+    const prevIdx = BRAIN_ACTIONS.indexOf(agent.action);
+    if (prevIdx >= 0) bias[prevIdx] += 0.2; // persistence: a mind stays on task for a beat
+    const scores = new Array(BRAIN_OUT);
+    for (let i = 0; i < BRAIN_OUT; i++) scores[i] = outputs[i] + bias[i] + (this.rand() - 0.5) * 0.22;
+    agent.outputScores = scores;
+    let best = 0;
+    for (let i = 1; i < BRAIN_OUT; i++) if (scores[i] > scores[best]) best = i;
+    // small exploratory noise early in life
+    if (this.rand() < agent.explore * (0.2 + (1 - Math.min(1, agent.age / 20)) * 0.35)) best = Math.floor(this.rand() * BRAIN_OUT);
+    agent.explore = Math.max(0.025, agent.explore * 0.997);
+    agent.action = BRAIN_ACTIONS[best];
+    agent.lastChoice = best;
+    this.setupAction(agent);
+    // Commit to the route long enough to actually reach a distant site or partner.
+    const tp = agent.target ? this.targetPos(agent) : agent.targetPoint;
+    const dist = tp ? Math.hypot(tp.x - agent.x, tp.z - agent.z) : 0;
+    const walk = Math.max(0, dist / 1.4) + 0.35;
+    if (agent.action === 'build') agent.thinkTimer = Math.min(22, Math.max(1.25, walk) + this.rand() * 0.3);
+    else if (agent.action === 'craft' || agent.action === 'rest' || agent.action === 'socialize') agent.thinkTimer = Math.min(14, Math.max(0.75, walk) + this.rand() * 0.3);
+    else if (agent.action === 'gather') agent.thinkTimer = Math.min(24, Math.max(0.9, walk) + this.rand() * 0.3);
+    else if (agent.action === 'attack') agent.thinkTimer = Math.min(10, Math.max(0.8, walk) + this.rand() * 0.3);
+    else agent.thinkTimer = 0.55 + this.rand() * 0.4;
+  }
+
+  clampWorld(x, z) {
+    const d = Math.hypot(x, z);
+    if (d > 43.5) { x = (x / d) * 43.5; z = (z / d) * 43.5; }
+    return { x, z };
+  }
+
+  setupAction(agent) {
+    const s = agent.sensed || this.sense(agent);
+    agent.target = null; agent.targetPoint = null; agent.targetKey = null; agent.working = 0; agent.sprinting = false;
+    switch (agent.action) {
+      case 'forage': {
+        const t = s.food || this.nearestFood(agent, 58);
+        if (t) { agent.target = t; agent.targetKey = t.type === 'farm' ? 'structure' : 'resource'; }
+        else {
+          const a = this.rand() * 6.28, rad = 8 + this.rand() * 16;
+          agent.targetPoint = this.clampWorld(agent.x + Math.cos(a) * rad, agent.z + Math.sin(a) * rad);
+        }
+        break;
+      }
+      case 'gather': {
+        const plan = this.desiredGather(agent);
+        agent.gatherPlan = plan;
+        if (plan.kind === 'animal') {
+          const an = s.threat && this.rand() < 0.2 ? null : this.nearestAnimal(agent, 55);
+          if (an) { agent.target = an; agent.targetKey = 'animal'; }
+          else {
+            const berry = s.food || this.nearestFood(agent, 50);
+            if (berry) { agent.target = berry; agent.targetKey = berry.type === 'farm' ? 'structure' : 'resource'; }
+          }
+        } else {
+          const n = this.canSeeNearest(agent, plan.kind, 60);
+          if (n) { agent.target = n; agent.targetKey = 'resource'; }
+          else {
+            const a = this.rand() * 6.28, rad = 10 + this.rand() * 14;
+            agent.targetPoint = this.clampWorld(agent.x + Math.cos(a) * rad, agent.z + Math.sin(a) * rad);
+          }
+        }
+        break;
+      }
+      case 'rest': {
+        const fire = this.nearestWarmPlace(agent);
+        if (fire) { agent.target = fire; agent.targetKey = 'structure'; }
+        else { const c = this.clanOf(agent); agent.targetPoint = { x: c.center[0] + (this.rand() - 0.5) * 3, z: c.center[1] + (this.rand() - 0.5) * 3 }; }
+        break;
+      }
+      case 'socialize': {
+        let partner = s.mate || this.nearestClanmate(agent, 22, false);
+        if (!partner && agent.clan === 'outlaw') partner = this.nearestClanmate(agent, 30, false); // outlaws socialize with any outlaw
+        if (partner) { agent.target = partner; agent.targetKey = 'agent'; }
+        else {
+          const rune = this.nearestRune(agent, 40);
+          if (rune && this.knows.has('fire') && this.rand() < 0.5) { agent.target = rune; agent.targetKey = 'resource'; }
+          else { const c = this.clanOf(agent); agent.targetPoint = { x: c.center[0] + (this.rand() - 0.5) * 5, z: c.center[1] + (this.rand() - 0.5) * 5 }; }
+        }
+        break;
+      }
+      case 'build': {
+        const site = this.activeSite(agent.clan);
+        if (site) { agent.target = site; agent.targetKey = 'structure'; }
+        else {
+          const c = this.clanOf(agent);
+          agent.targetPoint = { x: c.center[0] + (this.rand() - 0.5) * 4, z: c.center[1] + (this.rand() - 0.5) * 4 };
+        }
+        break;
+      }
+      case 'craft': {
+        const next = this.nextUnknownTech();
+        if (next) {
+          const t = next.tech;
+          if (t.context === 'fire') { const st = this.nearestStructure(agent, ['campfire', 'kiln', 'forge'], 40, agent.clan) || this.nearestStructure(agent, ['campfire', 'kiln', 'forge'], 40, null); if (st) { agent.target = st; agent.targetKey = 'structure'; } }
+          else if (t.context === 'kiln') { const st = this.nearestStructure(agent, ['kiln', 'forge'], 60, agent.clan) || this.nearestStructure(agent, ['kiln', 'forge'], 60, null); if (st) { agent.target = st; agent.targetKey = 'structure'; } }
+          else if (t.context === 'stone') { const r = this.nearestRune(agent, 60); if (r) { agent.target = r; agent.targetKey = r.kind === 'monolith' ? 'monolith' : 'resource'; } }
+          else if (t.context === 'river') {
+            if (s.waterD > 6) {
+              const z = agent.z, side = agent.x > riverX(z) ? 1 : -1;
+              agent.targetPoint = this.clampWorld(riverX(z + (this.rand() - 0.5) * 6) + side * 4.2, z + (this.rand() - 0.5) * 8);
+            }
+          } else if (t.context === 'social') {
+            const st = this.nearestStructure(agent, ['campfire', 'workshop', 'shrine'], 50, agent.clan);
+            if (st) { agent.target = st; agent.targetKey = 'structure'; }
+          }
+        }
+        if (!agent.target && !agent.targetPoint) {
+          const st = this.nearestStructure(agent, ['workshop', 'kiln', 'forge', 'campfire'], 45, agent.clan);
+          if (st) { agent.target = st; agent.targetKey = 'structure'; }
+        }
+        break;
+      }
+      case 'attack': {
+        // Prefer beasts for food/hide when unarmed or hungry; otherwise rival clans / outlaws.
+        const an = this.nearestAnimal(agent, 24);
+        const hostile = this.nearestHostile(agent, 24);
+        const wantHide = this.nextUnknownTech()?.id === 'hunting' || agent.gatherPlan?.kind === 'animal';
+        const pickBeast = an && (!hostile || agent.hunger > 45 || wantHide || !this.knows.has('tools'));
+        if (pickBeast) { agent.target = an; agent.targetKey = 'animal'; }
+        else if (hostile) { agent.target = hostile; agent.targetKey = 'agent'; }
+        else if (an) { agent.target = an; agent.targetKey = 'animal'; }
+        else {
+          const c = this.clanOf(agent);
+          const targetClan = this.clans.find(c2 => c2.id !== agent.clan && c2.id !== 'outlaw' && !c2.hidden) || c;
+          agent.targetPoint = { x: targetClan.center[0] + (this.rand() - 0.5) * 6, z: targetClan.center[1] + (this.rand() - 0.5) * 6 };
+        }
+        break;
+      }
+      case 'flee': {
+        const th = s.threat || this.nearestHostile(agent, 20);
+        let dx = 0, dz = 0;
+        if (th) { dx = agent.x - th.x; dz = agent.z - th.z; }
+        else { const a = this.rand() * 6.28; dx = Math.cos(a); dz = Math.sin(a); }
+        const len = Math.hypot(dx, dz) || 1;
+        const dist = 8 + this.rand() * 8;
+        const p = this.clampWorld(agent.x + (dx / len) * dist, agent.z + (dz / len) * dist);
+        agent.targetPoint = p; agent.sprinting = true;
+        break;
+      }
+    }
+  }
+
+  nearestWarmPlace(agent) {
+    let best = null, bestD = Infinity;
+    for (const s of this.structures) {
+      if (!s.built) continue;
+      const warm = STRUCTURES[s.type].warm || (s.type === 'kiln' || s.type === 'forge' ? 6 : 0);
+      if (!warm) continue;
+      let d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
+      if (s.clan !== agent.clan) d *= 1.6;
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  nearestStructure(agent, types, maxDist, clanId = undefined) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const s of this.structures) {
+      if (!s.built || !types.includes(s.type)) continue;
+      if (clanId != null && s.clan !== clanId) continue;
+      const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  targetPos(agent) {
+    const t = agent.target;
+    if (!t) return null;
+    if (agent.targetKey === 'structure') return { x: t.x, z: t.z, alive: !t.built ? true : true };
+    if (agent.targetKey === 'agent') return t.dead ? null : { x: t.x, z: t.z };
+    if (agent.targetKey === 'animal') return t.alive ? { x: t.x, z: t.z } : null;
+    if (agent.targetKey === 'monolith') return { x: t.x, z: t.z };
+    return t.alive && t.amount > 0.03 ? { x: t.x, z: t.z } : null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Main simulation tick
+  // ---------------------------------------------------------------------------
+
+  tick(dt) {
+    let left = Math.min(dt, 0.5);
+    while (left > 0) {
+      const step = Math.min(left, 0.095);
+      this.step(step);
+      left -= step;
+    }
+  }
+
+  step(dt) {
+    this.time += dt;
+    this.updateCalendar(dt);
+    this.updateWeather(dt);
+    for (const k of Object.keys(this.cooldowns)) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
+    this.updateResources(dt);
+    this.updateAnimals(dt);
+    this.updateAgents(dt);
+    this.updateClans(dt);
+    this.updatePlague(dt);
+    this.updateBones(dt);
+    if (this.spikeFor && this.time - this.lastSpikeAt > 1.4) this.spikeFor = 0;
+    this.autoEvents(dt);
+  }
+
+  updateResources(dt) {
+    const growth = this.weather.bountyT > 0 ? 1.8 : this.weather.droughtT > 0 ? 0.32 : 1;
+    const winterFactor = this.seasonIndex === 3 ? 0.3 : this.seasonIndex === 2 ? 0.85 : 1;
+    for (const n of this.resources) {
+      if (n.kind === 'runestone') continue;
+      if (!n.alive) {
+        if (n.regrow > 0) {
+          n.respawn -= dt * growth * (n.kind === 'berry' || n.kind === 'grain' ? winterFactor : 0.5);
+          if (n.respawn <= 0 && !this.frozen) {
+            n.alive = true; n.amount = n.max; n.respawn = 0;
+          }
+        }
+      } else {
+        if (n.amount < n.max && (n.kind === 'berry' || n.kind === 'grain' || n.kind === 'tree')) {
+          const rate = (n.kind === 'tree' ? 0.035 : 0.09) * growth * winterFactor;
+          n.amount = Math.min(n.max, n.amount + dt * rate);
+        }
+        if (n.kind === 'farm') n.amount = Math.min(n.max, n.amount + dt * 0.09 * growth);
+      }
+    }
+  }
+
+  updateAnimals(dt) {
+    for (const an of this.animals) {
+      if (!an.alive) {
+        an.respawn -= dt;
+        if (an.respawn <= 0) {
+          const a = this.rand() * 6.28, rad = 12 + this.rand() * 28;
+          const x = Math.cos(a) * rad, z = Math.sin(a) * rad;
+          if (!isWater(x, z) && heightAt(x, z) > 0.4) {
+            Object.assign(an, { x, z, y: groundHeight(x, z), health: an.maxHealth, alive: true, timer: 0 });
+          }
+        }
+        continue;
+      }
+      an.timer -= dt;
+      // flee from nearby armed humans
+      let scared = false;
+      for (const a of this.agents) {
+        if (a.dead) continue;
+        const dx = an.x - a.x, dz = an.z - a.z;
+        if (dx * dx + dz * dz < 7.5) {
+          an.tx = an.x + dx * 2.4; an.tz = an.z + dz * 2.4; scared = true; break;
+        }
+      }
+      if (an.timer <= 0) {
+        an.timer = 1.4 + this.rand() * 3.2;
+        const a = this.rand() * 6.28, rad = 3 + this.rand() * 8;
+        an.tx = clamp(an.x + Math.cos(a) * rad, -42, 42);
+        an.tz = clamp(an.z + Math.sin(a) * rad, -42, 42);
+      }
+      const dx = an.tx - an.x, dz = an.tz - an.z, d = Math.hypot(dx, dz);
+      if (d > 0.1) {
+        const sp = an.speed * (scared ? 1.08 : 0.7) * dt;
+        an.x += (dx / d) * Math.min(d, sp);
+        an.z += (dz / d) * Math.min(d, sp);
+        an.facing = Math.atan2(dx, dz);
+        an.phase += dt * (scared ? 9 : 4.5);
+      }
+      if (isWater(an.x, an.z) && !this.frozen) an.x += 0.06 * Math.sign(riverX(an.z) - an.x || 1);
+      an.y = groundHeight(an.x, an.z);
+    }
+  }
+
+  updateAgents(dt) {
+    const frozen = this.frozen;
+    // spatial-ish separation (only check near peers via simple O(n^2), n <= 70)
+    for (const a of this.agents) {
+      if (a.dead) continue;
+      // --- biological aging & drives ---
+      a.age += dt / 11; // 1 year ≈ 11 seconds
+      a.mateCd = Math.max(0, a.mateCd - dt);
+      a.attackCd = Math.max(0, a.attackCd - dt);
+      a.dopamine = Math.max(0, a.dopamine - dt * 0.3);
+      a.fear = Math.max(0, a.fear - dt * (1.4 + a.loyalty * 0.01));
+      a.working = Math.max(0, a.working - dt);
+      a.sickT = Math.max(0, a.sickT - dt);
+      if (a.immune > 0) a.immune = Math.max(0, a.immune - dt);
+
+      if (a.age > a.lifespan) { this.killAgent(a, 'old age'); continue; }
+
+      const winter = this.seasonIndex === 3;
+      const wet = this.env.wet && !frozen;
+      const fireNear = this.nearStructure(a, ['campfire', 'kiln', 'forge', 'shrine'], 5.5);
+      const coldAmbient = winter ? 0.48 : this.nightFactor * 0.17 + (wet ? 0.12 : 0);
+      let coldGain = coldAmbient - (fireNear ? 0.92 : 0) - (a.cloak ? 0.15 : 0) - (a.armor > 0 ? 0.05 : 0) - 0.035;
+      if (a.working > 0) coldGain -= 0.06;
+      if (coldGain > 0) a.cold = Math.min(100, a.cold + coldGain * dt * 4.2);
+      else a.cold = Math.max(0, a.cold + coldGain * dt * 6.2);
+      if (a.cold > 86) a.health -= dt * 0.95 * (1.2 - a.genome.coldResist);
+      if (a.hunger >= 100) a.health -= dt * 1.35;
+      if (a.infection > 0) {
+        a.health -= dt * (0.9 + (1 - a.genome.diseaseResist) * 1.15);
+      } else if (a.hunger < 75 && a.cold < 70 && a.health < a.maxHealth) {
+        a.health = Math.min(a.maxHealth, a.health + dt * (0.35 + (this.nearStructure(a, ['campfire', 'shrine'], 6) ? 0.5 : 0)));
+      }
+      // hunger increases faster with cold / sprinting / poor metabolism
+      const hungerRate = 0.52 * (0.65 + a.genome.metabolism * 0.75) * (winter ? 1.24 : 1) * (1 + (a.action === 'flee' ? 0.5 : 0));
+      a.hunger = Math.min(100, a.hunger + dt * hungerRate);
+
+      // --- eating from inventory when peckish ---
+      if (a.inv.food > 0.05 && a.hunger > 42) {
+        const bite = Math.min(a.inv.food, dt * 0.6);
+        a.inv.food -= bite;
+        a.hunger = Math.max(0, a.hunger - bite * 24);
+        if (a.hunger < 45) this.addReward(a, 0.18);
+      }
+
+      // --- politics and status ---
+      this.updateAgentStatus(a, dt, fireNear);
+
+      // --- brain decision ---
+      a.thinkTimer -= dt;
+      if (a.thinkTimer <= 0) {
+        this.chooseAction(a);
+      }
+
+      // --- execute current action ---
+      this.executeAction(a, dt, { winter, wet, frozen });
+
+      // --- death checks ---
+      if (a.health <= 0 && !a.dead) {
+        let cause = 'hunger';
+        if (a.infection > 0) cause = 'plague';
+        else if (a.cold > 82) cause = 'cold';
+        else if (a.health <= 0 && a.scars > 5) cause = 'wounds';
+        this.killAgent(a, cause);
+      }
+    }
+  }
+
+  updateAgentStatus(a, dt, fireNear) {
+    const clan = this.clanOf(a);
+    if (!clan) return;
+    // Chief gives orders implicitly: title is derived from clan leadership.
+    if (clan.leaderId === a.id && a.title !== 'High King') a.title = 'Chief';
+    if (a.clan === 'outlaw') a.title = 'Bandit';
+    // Tribute: clanmates near their chief hand over a portion of food.
+    if (clan.leaderId && clan.leaderId !== a.id && a.inv.food > 3) {
+      const leader = this.agent(clan.leaderId);
+      if (leader && !leader.dead && leader.cult === a.cult) {
+        const d2 = (a.x - leader.x) ** 2 + (a.z - leader.z) ** 2;
+        if (d2 < 64 && this.rand() < dt * 0.15 && leader.dominance > 45) {
+          const take = Math.min(a.inv.food * 0.09, 0.75);
+          a.inv.food -= take; leader.inv.food += take; a.tributes++;
+          a.loyalty = Math.min(100, a.loyalty + 0.35);
+          leader.dominance = Math.min(100, leader.dominance + 0.18);
+        }
+      }
+    }
+    // Larder sharing: those who hold grain share with starving kin nearby.
+    if (a.inv.food > 8) {
+      for (const o of this.agents) {
+        if (o.dead || o === a || o.clan !== a.clan || o.hunger < 70 || o.inv.food > 3) continue;
+        if ((o.x - a.x) ** 2 + (o.z - a.z) ** 2 > 110) continue;
+        const give = Math.min(dt * 1.8, a.inv.food - 6, 4);
+        if (give > 0) { a.inv.food -= give; o.inv.food += give; a.loyalty = Math.min(100, a.loyalty + dt * 0.05); }
+        break;
+      }
+    }
+    // Outcasts: the starving and disloyal abandon their band.
+    if (a.clan !== 'outlaw' && a.age > 15) {
+      if (a.hunger > 86 && a.loyalty < 46) a.outlawT += dt; else a.outlawT = Math.max(0, a.outlawT - dt * 0.5);
+      if (a.outlawT > 11 && this.structures.length > 1 && this.knows.has('fire') && this.rand() < dt * 0.25) {
+        a.clan = 'outlaw'; a.title = 'Bandit'; a.loyalty = 30; a.outlawT = 0;
+        const c = this.clanMap.outlaw;
+        if (!this.outlawLogged) {
+          this.outlawLogged = true;
+          this.log('Outlaws in the Dark Wood', `${a.name} abandons the ${clan.name} and slips into the woods. Starving and clanless, a bandit band begins to gather.`, 'outlaw', true);
+        }
+      }
+    }
+    // Initiative / curiosity: agents who have not yet discovered their age's craft slowly gain courage.
+    if (!a.weapon && this.knows.has('tools')) {
+      // nothing hardcoded; they must choose 'craft' through their policy
+    }
+    // Ritual participation count
+    if (a.action === 'socialize') {
+      const rune = this.nearestRune(a, 6.5);
+      if (rune && this.knows.has('fire')) {
+        a.ritualCount += dt;
+        if (this.rand() < dt * 0.6) {
+          this.religion.rites += 1;
+          this.danceId = a.id;
+          if (!this.knows.has('faith') && this.rand() < dt * 0.25) {
+            const t = TECHS.faith;
+            if (t.requires.every(req => this.knows.has(req))) {
+              this.discoverTech('faith', a);
+            }
+          }
+        }
+      }
+    }
+    // Cult naming once the first shrine stands
+    if (this.religion.cult == null && this.knows.has('faith') && this.structures.some(s => s.built && s.type === 'shrine')) {
+      const cultNames = ['The Order of the Ember', 'The Keepers of the Black Stone', 'The Hearthbound', 'The Silent Rune'];
+      this.religion.cult = cultNames[Math.floor(this.rand() * cultNames.length)];
+      this.log('A Faith Takes Root', `${this.religion.cult} gathers beneath the standing stones, offering grain and whispered names to the sky.`, 'faith', true);
+    }
+  }
+
+  moveToward(a, tx, tz, speed, dt) {
+    const dx = tx - a.x, dz = tz - a.z, d = Math.hypot(dx, dz);
+    if (d < 0.001) { a.walkSpeed = 0; return 0; }
+    let sp = speed;
+    if (isWater(a.x, a.z)) {
+      if (this.frozen) sp *= 0.86;
+      else { sp *= 0.56; a.cold = Math.min(100, a.cold + dt * 4.5); }
+    }
+    if (this.weather.mud > 0.25 && !this.frozen) sp *= 1 - this.weather.mud * 0.28;
+    if (this.env.snow > 0.2) sp *= 0.9;
+    if (a.health < 35) sp *= 0.78;
+    if (a.cold > 72) sp *= 0.82;
+    if (a.stamina < 18) sp *= 0.82;
+    const stepLen = Math.min(d, sp * dt);
+    // gentle separation from close neighbours so crowds do not stack
+    let sx = 0, sz = 0, near = 0;
+    for (const o of this.agents) {
+      if (o === a || o.dead) continue;
+      const ox = a.x - o.x, oz = a.z - o.z, od2 = ox * ox + oz * oz;
+      if (od2 > 0.0001 && od2 < 0.42) { sx += ox / od2; sz += oz / od2; near++; if (near > 5) break; }
+    }
+    let nx = a.x + (dx / d) * stepLen + sx * dt * 0.22;
+    let nz = a.z + (dz / d) * stepLen + sz * dt * 0.22;
+    const p = this.clampWorld(nx, nz);
+    a.x = p.x; a.z = p.z; a.y = groundHeight(a.x, a.z);
+    a.facing = Math.atan2(dx, dz);
+    a.walkSpeed = stepLen / Math.max(dt, 0.001);
+    a.phase += dt * (3.5 + a.walkSpeed * 2.6);
+    a.moving = true;
+    return d;
+  }
+
+  executeAction(a, dt, env) {
+    a.moving = false;
+    const speedBase = (1.55 + a.genome.height * 0.45) * (0.88 + a.health / 600);
+    let speed = speedBase;
+    const s = a.sensed || this.sense(a);
+    // drop stale targets
+    if (a.target) {
+      if (a.targetKey === 'agent' && (a.target.dead || a.target === a)) { a.target = null; }
+      else if (a.targetKey === 'animal' && !a.target.alive) { a.target = null; }
+      else if (a.targetKey === 'resource' && (!a.target.alive || a.target.amount <= 0.03)) { a.target = null; }
+      else if (a.targetKey === 'structure' && a.action === 'build' && a.target.built) { a.target = null; }
+    }
+    if (a.action === 'craft' && a.thinkTimer > 0.35) {
+      // craft can be attempted without a target lock
+    }
+    if (a.action === 'flee') speed = speedBase * 1.42;
+    else if (a.action === 'attack' && (a.targetKey === 'animal' || a.target)) speed = speedBase * 1.15;
+
+    const dest = a.target ? this.targetPos(a) : a.targetPoint;
+    if (!dest && a.action !== 'craft') {
+      // nothing to go to: go home and re-think quickly
+      const c = this.clanOf(a);
+      if (c) this.moveToward(a, c.center[0] + Math.cos(a.id * 1.7) * 3, c.center[1] + Math.sin(a.id * 1.7) * 3, speed * 0.75, dt);
+      if (a.thinkTimer > 0.25) a.thinkTimer = 0.25;
+      a.stamina = Math.min(100, a.stamina + dt * 3);
+      return;
+    }
+    const dx = dest ? dest.x - a.x : 0, dz = dest ? dest.z - a.z : 0, d = Math.hypot(dx, dz);
+
+    switch (a.action) {
+      case 'forage': {
+        const reach = a.targetKey === 'structure' ? 2.7 : 1.25;
+        if (d > reach) { this.moveToward(a, dest.x, dest.z, speed, dt); a.stamina -= dt * 2.2 * (a.sprinting ? 1.8 : 1); }
+        else if (a.target) {
+          a.facing = Math.atan2(dx, dz);
+          if (a.targetKey === 'resource') {
+            const n = a.target;
+            const take = Math.min(n.amount, dt * 0.95 * (0.75 + a.genome.muscle * 0.45));
+            n.amount -= take; a.inv.food += take * (n.kind === 'berry' ? 1.35 : 1.15);
+            if (n.amount <= 0.03) { n.alive = false; n.respawn = n.regrow; }
+          } else if (a.targetKey === 'structure') {
+            // farm yields grain
+            const sFarm = a.target;
+            if (sFarm.type === 'farm') {
+              const bonus = this.weather.bountyT > 0 ? 1.5 : this.weather.droughtT > 0 ? 0.5 : 1;
+              const take = dt * 0.55 * bonus * (this.seasonIndex === 3 ? 0.35 : 1);
+              a.inv.food += take;
+            }
+          }
+          a.hunger = Math.min(100, a.hunger + dt * 0.05);
+          this.addReward(a, dt * 0.5);
+          a.working = 0.4;
+        } else {
+          // reached wander point
+          a.thinkTimer = Math.min(a.thinkTimer, 0.15);
+        }
+        break;
+      }
+      case 'gather': {
+        if (a.targetKey === 'animal' && a.target) {
+          if (d > 1.25) this.moveToward(a, dest.x, dest.z, speed * 1.12, dt);
+          else {
+            a.facing = Math.atan2(dx, dz); a.working = 0.4;
+            if (a.attackCd <= 0) {
+              a.attackCd = 0.95;
+              const dmg = 3 + a.genome.muscle * 3 + (a.weapon ? WEAPONS[a.weapon].bonus * 2 : 0);
+              this.damageAnimal(a.target, dmg, a);
+            }
+          }
+        } else if (a.target && a.targetKey === 'resource') {
+          if (d > 1.3) this.moveToward(a, dest.x, dest.z, speed, dt);
+          else {
+            const n = a.target;
+            a.facing = Math.atan2(dx, dz);
+            const mat = n.kind === 'tree' ? 'wood' : n.kind;
+            const rate = (0.62 + a.genome.muscle * 0.5) * (this.weather.bountyT > 0 ? 1.3 : 1) * (this.knows.has('tools') ? 1.15 : 1);
+            const take = Math.min(n.amount, dt * rate);
+            n.amount -= take;
+            a.inv[mat] = Math.min(60, a.inv[mat] + take * (n.kind === 'tree' ? 1.35 : 1));
+            if (n.amount <= 0.03) { n.alive = false; n.respawn = n.regrow; }
+            this.addReward(a, dt * 0.22);
+            a.working = 0.4;
+            a.stamina -= dt * 2.5;
+          }
+        } else if (a.targetPoint) {
+          if (d > 0.8) this.moveToward(a, dest.x, dest.z, speed * 0.86, dt);
+          else a.thinkTimer = Math.min(a.thinkTimer, 0.2);
+        } else {
+          a.thinkTimer = Math.min(a.thinkTimer, 0.2);
+        }
+        break;
+      }
+      case 'rest': {
+        const reach = a.targetKey === 'structure' ? (a.target.type === 'campfire' ? 2.3 : 2.8) : 0.6;
+        if (d > reach) { this.moveToward(a, dest.x, dest.z, speed * 0.8, dt); }
+        else {
+          const warm = a.target && a.targetKey === 'structure';
+          a.working = 0.5;
+          a.stamina = Math.min(100, a.stamina + dt * (warm ? 17 : 9));
+          a.health = Math.min(a.maxHealth, a.health + dt * (warm ? 0.65 : 0.15));
+          a.cold = Math.max(0, a.cold - dt * (warm ? 13 : 1.6));
+          a.hunger = Math.min(100, a.hunger + dt * 0.2);
+          if (a.targetPoint) { a.sitting = true; }
+          if (a.cold < 15 && a.stamina > 94 && a.health > 88 && a.thinkTimer > 0.2) a.thinkTimer = 0.25;
+        }
+        break;
+      }
+      case 'socialize': {
+        if (a.targetKey === 'agent' && a.target && !a.target.dead) {
+          if (d > 1.55) this.moveToward(a, dest.x, dest.z, speed * 0.95, dt);
+          else {
+            a.facing = Math.atan2(dx, dz); a.working = 0.35;
+            this.socialInteraction(a, a.target, dt);
+            if (a.thinkTimer > 0.3 && !(a.target.sex !== a.sex && a.target.age > 16 && a.age > 16)) a.thinkTimer = 0.3;
+          }
+        } else if (a.targetKey === 'resource' && a.target) {
+          // ritual at a runestone
+          if (d > 2.0) this.moveToward(a, dest.x, dest.z, speed * 0.92, dt);
+          else {
+            a.facing = Math.atan2(dx, dz); a.working = 0.6;
+            this.religion.rites += dt * 0.9;
+            a.ritualCount += dt;
+            this.danceId = a.id;
+            if (a.thinkTimer > 0.3) a.thinkTimer = 0.3;
+            if (!this.knows.has('faith')) {
+              const t = TECHS.faith;
+              if (t.requires.every(req => this.knows.has(req)) && this.rand() < dt * 0.6) {
+                agentTryFaith: {
+                  if (TECHS.faith.requires.every(k => this.knows.has(k))) this.discoverTech('faith', a);
+                }
+              }
+            }
+          }
+        } else if (a.targetPoint) {
+          if (d > 0.8) this.moveToward(a, dest.x, dest.z, speed * 0.84, dt);
+          else {
+            // idle among neighbours: small reward for social contact, then re-think
+            a.working = 0.25;
+            if (this.nearClanmates(a, 5) >= 1) { this.addReward(a, dt * 0.25); a.loyalty = Math.min(100, a.loyalty + dt * 0.2); }
+            this.socialProximity(a, dt);
+            if (a.thinkTimer > 0.25) a.thinkTimer = 0.25;
+          }
+        }
+        break;
+      }
+      case 'build': {
+        const site = a.target && a.targetKey === 'structure' ? a.target : this.activeSite(a.clan);
+        if (!site) { a.thinkTimer = Math.min(a.thinkTimer, 0.2); break; }
+        const sdx = site.x - a.x, sdz = site.z - a.z, sd = Math.hypot(sdx, sdz);
+        if (sd > 2.7) {
+          this.moveToward(a, site.x, site.z, speed, dt);
+        } else {
+          a.facing = Math.atan2(sdx, sdz);
+          a.working = 0.5;
+          let deposited = false;
+          for (const k of Object.keys(site.needs)) {
+            const remain = site.needs[k] - site.have[k];
+            if (remain > 0.001 && a.inv[k] > 0.01) {
+              const give = Math.min(remain, a.inv[k], dt * 2.4);
+              if (give > 0) { a.inv[k] -= give; site.have[k] += give; deposited = true; }
+            }
+          }
+          const total = Object.values(site.needs).reduce((s, v) => s + v, 0);
+          const done = Object.keys(site.needs).reduce((s, k) => s + Math.min(site.needs[k], site.have[k]), 0);
+          site.progress = clamp(done / total, 0, 1);
+          if (deposited) {
+            a.stamina -= dt * 4;
+            if (Math.floor(this.time * 2) !== Math.floor((this.time - dt) * 2)) site.version++;
+            this.addReward(a, dt * 0.65);
+            if (site.progress >= 0.999) {
+              this.completeStructure(site);
+              this.addReward(a, 2.8);
+              site.version++;
+              a.thinkTimer = Math.min(a.thinkTimer, 0.25);
+            }
+          } else {
+            // empty-handed: wait briefly, then re-think
+            if (a.thinkTimer > 0.3) a.thinkTimer = 0.3;
+            this.addReward(a, -dt * 0.08);
+          }
+        }
+        break;
+      }
+      case 'craft': {
+        // move to context if needed
+        const isNearTarget = !dest || d <= (a.targetKey === 'structure' ? 3.0 : a.targetKey === 'monolith' ? 3.2 : a.targetKey === 'resource' ? 2.2 : 0.7);
+        if (!isNearTarget) { this.moveToward(a, dest.x, dest.z, speed, dt); }
+        a.working = 0.45;
+        a.stamina -= dt * 2.4;
+        a.actionTimer -= dt;
+        if (a.actionTimer <= 0) {
+          a.actionTimer = 0.95 + this.rand() * 0.5;
+          const discovered = this.tryDiscovery(a);
+          if (!discovered) this.craftEquipment(a);
+          if (a.action !== 'craft') a.thinkTimer = Math.min(a.thinkTimer, 0.25);
+        }
+        break;
+      }
+      case 'attack': {
+        const t = a.target;
+        if (!t) {
+          if (a.targetPoint) {
+            if (d > 1.2) this.moveToward(a, dest.x, dest.z, speed * 1.08, dt);
+            else { a.thinkTimer = Math.min(a.thinkTimer, 0.25); this.addReward(a, -0.05); }
+          } else a.thinkTimer = Math.min(a.thinkTimer, 0.2);
+          break;
+        }
+        if (d > 1.55) { this.moveToward(a, dest.x, dest.z, speed * 1.12, dt); a.stamina -= dt * 3.2; }
+        else {
+          a.facing = Math.atan2(dx, dz); a.working = 0.4;
+          if (a.attackCd <= 0) {
+            a.attackCd = 1.05 + this.rand() * 0.3;
+            a.stamina -= 3.4;
+            if (a.targetKey === 'animal') {
+              const dmg = 3.5 + a.genome.muscle * 3.5 + (a.weapon ? WEAPONS[a.weapon].bonus * 2 : 0);
+              this.damageAnimal(t, dmg, a);
+            } else if (a.targetKey === 'agent') {
+              this.attackAgent(a, t);
+            }
+          }
+          if (a.health < 30 && a.fear > 25) { a.thinkTimer = Math.min(a.thinkTimer, 0.1); }
+        }
+        break;
+      }
+      case 'flee': {
+        if (a.targetPoint && d > 0.7) {
+          this.moveToward(a, dest.x, dest.z, speed * 1.35, dt);
+          a.stamina -= dt * 4.2;
+        } else {
+          a.thinkTimer = Math.min(a.thinkTimer, 0.25);
+        }
+        if (a.thinkTimer > 0.28 && a.fear < 12) a.thinkTimer = 0.28;
+        break;
+      }
+      default:
+        a.thinkTimer = Math.min(a.thinkTimer, 0.2);
+    }
+    a.stamina = clamp(a.stamina, 0, 100);
+    a.sprinting = a.action === 'flee';
+    if (a.thinkTimer <= 0) a.sitting = false;
+  }
+
+  socialInteraction(a, b, dt) {
+    // Mating & family
+    const opposite = a.sex !== b.sex && a.age > 15 && b.age > 15 && a.mateCd <= 0 && b.mateCd <= 0 && a.inv.food > 1 && b.inv.food > 1;
+    if (opposite && Math.random() < dt * 1.7) {
+      this.tryBirth(a.sex === 'f' ? a : b, a.sex === 'f' ? b : a);
+      a.mateCd = b.mateCd = 20 + this.rand() * 16;
+    }
+    // Teaching: children and neighbours inherit curiosity / ritual habits.
+    if (a.age < 16 && b.age > 16) { a.loyalty = Math.min(100, a.loyalty + dt * 0.25); }
+    // Tribute when near a chief is handled in updateAgentStatus.
+    const rune = this.nearestRune(a, 7);
+    if (rune && this.knows.has('fire')) {
+      this.danceId = a.id;
+      a.working = 0.6;
+      this.religion.rites += dt * 0.55;
+      a.ritualCount += dt;
+    }
+    // A small social reward makes cooperation more likely to be reinforced.
+    this.addReward(a, dt * 0.16);
+  }
+
+  socialProximity(a, dt) {
+    const rune = this.nearestRune(a, 7);
+    if (rune && this.knows.has('fire')) {
+      this.danceId = a.id; a.working = 0.6; this.religion.rites += dt * 0.5; a.ritualCount += dt;
+    }
+  }
+
+  spawnChild(mother, father) {
+    if (this.aliveCount() >= MAX_POP) return null;
+    const c = this.clanOf(mother);
+    const genome = this.childGenome(mother.genome, father.genome);
+    const brain = Brain.childFrom(mother.brain, father.brain, this.rand);
+    const ang = this.rand() * 6.28;
+    const x = clamp(mother.x + Math.cos(ang) * 0.7, -42, 42), z = clamp(mother.z + Math.sin(ang) * 0.7, -42, 42);
+    const sex = this.rand() < 0.5 ? 'f' : 'm';
+    const baby = this.createAgent({
+      clan: mother.clan, x, z, sex, age: 0, genome, brain,
+      generation: Math.max(mother.generation, father.generation) + 1,
+      parents: [mother.id, father.id], hunger: 10 + this.rand() * 8, name: undefined,
+    });
+    baby.weapon = null; baby.inv.food = 0;
+    mother.children.push(baby.id); father.children.push(baby.id);
+    mother.health = Math.max(20, mother.health - 7);
+    mother.hunger = Math.min(100, mother.hunger + 8);
+    this.addReward(mother, 8, true); this.addReward(father, 6, true);
+    if (this.first('first_birth', () => this.log('A Child of the Kin', `${baby.name} is born to ${mother.name} and ${father.name} — the first child of the valley, and the first born with a mind that is neither parent's.`, 'birth', true))) {
+      // logged
+    }
+    if ((mother.title === 'Chief' || father.title === 'Chief' || mother.title === 'High King' || father.title === 'High King') && this.time - this.lastBirthEvent > 40) {
+      this.lastBirthEvent = this.time;
+      this.log('A Royal Birth', `${baby.name}, child of ${father.name} and ${mother.name}, is wrapped in furs before the whole ${c.name}.`, 'birth');
+    }
+    return baby;
+  }
+
+  tryBirth(mother, father) {
+    if (mother.age < 15 || mother.age > 45 || father.age < 15) return;
+    if (mother.hunger > 74 || father.hunger > 80 || mother.health < 42) return;
+    if (this.rand() > 0.82) return;
+    this.spawnChild(mother, father);
+  }
+
+  damageAnimal(an, dmg, attacker) {
+    an.health -= dmg;
+    attacker.working = 0.4;
+    if (an.health <= 0) {
+      an.alive = false; an.respawn = 26 + this.rand() * 25;
+      attacker.inv.food += 4 + this.rand() * 2;
+      attacker.inv.hide += an.hide;
+      this.addReward(attacker, 2.6);
+      this.blood.push({ id: this.bloodId++, x: an.x, z: an.z, r: 0.45 + this.rand() * 0.35, alpha: 0.55, born: this.time });
+      this.bones.push({ id: this.boneId++, x: an.x, z: an.z, y: groundHeight(an.x, an.z), rot: this.rand() * 6.28, type: 'animal', born: this.time });
+      this.first('first_hunt', () => this.log('First Blood on the Snow', `${attacker.name} brings down a wild beast with bare hands and stone. Meat and hide are shared; the hunters learn.`, 'hunt', true));
+    } else {
+      this.addReward(attacker, 0.35);
+    }
+  }
+
+  attackAgent(a, b) {
+    const w = a.weapon ? WEAPONS[a.weapon].bonus : 1;
+    const base = 7.5 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
+    let dmg = base * w;
+    if (b.armor > 0) dmg *= 0.68;
+    if (b.cloak) dmg *= 0.92;
+    if (b.action === 'rest' && b.stamina < 35) dmg *= 1.12;
+    // leaders & clan feuds are more vicious
+    if (this.clanOf(a)?.leaderId === a.id) dmg *= 1.08;
+    b.health -= dmg;
+    b.fear = Math.min(100, b.fear + 22 + dmg * 0.6);
+    b.scars += 1;
+    b.hunger = Math.min(100, b.hunger + 1);
+    a.dominance = Math.min(100, a.dominance + 0.6);
+    a.working = 0.42;
+    this.blood.push({ id: this.bloodId++, x: b.x + (this.rand() - 0.5) * 0.4, z: b.z + (this.rand() - 0.5) * 0.4, r: 0.32 + this.rand() * 0.35, alpha: 0.58, born: this.time });
+    if (this.blood.length > 95) this.blood.shift();
+    this.addReward(a, 0.7);
+    this.addReward(b, -1.6);
+    // victim's kin may be drawn into a feud
+    if (a.clan !== b.clan && a.clan !== 'outlaw' && b.clan !== 'outlaw') {
+      this.first(`feud_${[a.clan, b.clan].sort().join('_')}`, () => {
+        this.setFeud(a.clan, b.clan, true);
+        const c1 = this.clanMap[a.clan], c2 = this.clanMap[b.clan];
+        this.log('Feud Kindles', `${a.name} of the ${c1.name} strikes ${b.name} of the ${c2.name}. Old grievances are remembered, and the two bands will bleed for them.`, 'war', true);
+      });
+    }
+    if (b.health <= 0) {
+      this.killAgent(b, 'slain', a);
+    } else if (b.action !== 'flee' && this.rand() < 0.55) {
+      // Respond in kind or flee; the victim's own brain will decide next tick.
+      if (b.health < 40) { b.fear = 90; }
+    }
+  }
+
+  aliveCount() {
+    let n = 0;
+    for (const a of this.agents) if (!a.dead) n++;
+    return n;
+  }
+
+  killAgent(a, cause, killer = null) {
+    if (a.dead) return;
+    a.dead = true; a.deathCause = cause; a.health = 0; a.diedAt = this.time;
+    a.working = 0; a.action = 'dead';
+    this.bones.push({ id: this.boneId++, x: a.x, z: a.z, y: groundHeight(a.x, a.z), rot: a.facing, type: 'human', born: this.time, clan: a.clan });
+    if (this.bones.length > 70) this.bones.shift();
+    if (killer) {
+      killer.kills++;
+      killer.dominance = Math.min(100, killer.dominance + 5);
+      this.addReward(killer, 6, true);
+      killer.inv.food += a.inv.food * 0.6; a.inv.food *= 0.4;
+      this.first('first_kill', () => this.log('The First Blood Feud', `${killer.name} kills ${a.name} of the ${this.clanMap[a.clan].name}. The valley learns that one hand can end another.`, 'war', true));
+      if (a.title === 'High King' || a.title === 'Chief') {
+        this.log('A Crown Falls', `${a.name}, ${a.title} of the ${this.clanMap[a.clan]?.name || 'outlaws'}, is slain by ${killer.name}.`, 'war', true);
+      }
+    }
+    // starvation / cold events occasionally
+    if (cause === 'hunger' && this.time - this.lastDeathEvent > 7) {
+      this.lastDeathEvent = this.time;
+      this.log('The Belly Wins', `${a.name} starves. Another mouth is gone, and another lesson about the harvest is written in the mud.`, 'death');
+    }
+    if (a.clan === 'outlaw') { /* no clan structure */ }
+    const clan = this.clanMap[a.clan];
+    if (clan && clan.leaderId === a.id) {
+      clan.leaderId = null;
+      if (clan.kingId === a.id) {
+        clan.kingId = null;
+        if (this.kingId === a.id) this.kingId = null;
+        for (const c of this.clans) if (c.kingId === a.id) c.kingId = null;
+      }
+      this.assignChiefs(false, clan.id);
+    }
+    this.first('first_death', () => this.log('The First Grave', `${a.name} of the ${this.clanMap[a.clan]?.name || 'clanless'} dies (${cause}). The clan lays stones over the body and learns to mourn.`, 'death', true));
+  }
+
+  updateClans(dt) {
+    // recompute population & food tallies, and choose a chief from the strongest claimant
+    for (const c of this.clans) {
+      let pop = 0, food = 0, structures = 0;
+      for (const a of this.agents) {
+        if (a.dead || a.clan !== c.id) continue;
+        pop++; food += a.inv.food;
+      }
+      for (const s of this.structures) if (s.clan === c.id && s.built) structures++;
+      c.pop = pop; c.food = Math.round(food); c.structures = structures;
+      c.hidden = c.id === 'outlaw' && pop === 0;
+      c.lastSiteCheck -= dt;
+      if (c.id === 'outlaw' || pop === 0) continue;
+      if (c.lastSiteCheck <= 0) {
+        c.lastSiteCheck = 1.4;
+        const site = this.activeSite(c.id);
+        if (!site) {
+          const want = this.wantedStructure(c.id);
+          if (want) this.createSite(c, want);
+        }
+      }
+    }
+    // chief election every second
+    this.uz -= dt;
+    if (this.uz <= 0) {
+      this.uz = 1.1;
+      this.assignChiefs(false);
+      this.evaluateKingship();
+      this.autoFeuds();
+    }
+  }
+
+  assignChiefs(silent = true, onlyClan = null) {
+    for (const c of this.clans) {
+      if (c.id === 'outlaw' || (onlyClan && c.id !== onlyClan)) continue;
+      let best = null, bestScore = -Infinity;
+      for (const a of this.agents) {
+        if (a.dead || a.clan !== c.id || a.age < 15) continue;
+        const score = a.dominance * 0.55 + a.kills * 17 + a.inv.food * 1.3 + a.genome.muscle * 22 + a.tributes * 0.8 + (this.clanOf(a)?.leaderId === a.id ? 12 : 0);
+        if (score > bestScore) { bestScore = score; best = a; }
+      }
+      if (best && c.leaderId !== best.id) {
+        const old = c.leaderId ? this.agent(c.leaderId) : null;
+        c.leaderId = best.id;
+        best.title = 'Chief';
+        if (old) old.title = '';
+        if (!silent) {
+          if (!this.first(`chief_${c.id}`, () => this.log('A Chief Rises', `${best.name} takes command of the ${c.name}. The strongest arm and the fullest larder now speak for the band.`, 'politics', true))) {
+            this.log('A New Chief', `${best.name} seizes the leadership of the ${c.name} from ${old ? old.name : 'the dead'}.`, 'politics');
+          }
+        }
+      } else if (!best && c.leaderId) {
+        c.leaderId = null;
+      }
+    }
+    if (!silent) this.checkKingTitles();
+  }
+
+  evaluateKingship() {
+    if (this.kingId) {
+      const k = this.agent(this.kingId);
+      if (!k || k.dead) { this.kingId = null; this.log('The Crown Lies Fallen', 'The High King is dead. The clans eye the empty seat.', 'politics'); }
+    } else {
+      // A chief of a strong clan, with a keepsake of legitimacy (a shrine or keep), may claim kingship.
+      const claimants = this.clans.filter(c => !c.hidden && c.id !== 'outlaw' && c.leaderId && c.pop > 0);
+      claimants.sort((a, b) => (b.pop + b.structures * 3 + (b.kingId ? 5 : 0)) - (a.pop + a.structures * 3));
+      for (const c of claimants) {
+        const l = this.agent(c.leaderId);
+        if (!l || l.dead || l.age < 16) continue;
+        const legit = this.structures.some(s => s.clan === c.id && s.built && (s.type === 'shrine' || s.type === 'keep'));
+        const power = l.dominance + c.structures * 7 + c.pop * 1.2 + (l.kills * 8);
+        if (legit && this.era >= 3 && power > 112) {
+          this.kingId = l.id;
+          c.kingId = l.id;
+          l.title = 'High King';
+          this.first('first_king', () => this.log('A King is Crowned', `${l.name} of the ${c.name} is hailed High King beneath the shrine stones. Other chiefs send tribute — or sharpen their knives.`, 'politics', true));
+          // vassalize weaker neighbours
+          for (const o of claimants) {
+            if (o.id === c.id) continue;
+            const ol = this.agent(o.leaderId);
+            if (!ol) continue;
+            if (o.pop + o.structures * 2 < c.pop + c.structures * 3) {
+              o.vassalOf = c.id; o.overlordId = c.id; c.vassalOf = null;
+              this.first(`vassal_${o.id}`, () => this.log('Banners Lowered', `The ${o.name} bend the knee to High King ${l.name}, promising tribute and warriors in exchange for peace.`, 'politics', true));
+            }
+          }
+          break;
+        }
+      }
+    }
+    // Clans with a High King may inherit the title when a crowned chief dies (handled in killAgent/assignChiefs through kingId reset).
+  }
+
+  checkKingTitles() {
+    for (const c of this.clans) {
+      for (const a of this.agents) {
+        if (a.dead) continue;
+        if (this.kingId === a.id) a.title = 'High King';
+        else if (c.leaderId === a.id) { if (a.title !== 'High King') a.title = 'Chief'; }
+        else if (a.title === 'Chief' || a.title === 'High King') a.title = a.clan === 'outlaw' ? 'Bandit' : '';
+      }
+    }
+  }
+
+  autoFeuds() {
+    // Resource pressure & faith differences slowly turn neighbours into enemies.
+    const clans = this.clans.filter(c => !c.hidden && c.id !== 'outlaw' && c.pop > 0);
+    for (let i = 0; i < clans.length; i++) for (let j = i + 1; j < clans.length; j++) {
+      const a = clans[i], b = clans[j], key = [a.id, b.id].sort().join('|');
+      if (this.feuds.has(key)) continue;
+      const leaders = [this.agent(a.leaderId), this.agent(b.leaderId)];
+      if (!leaders[0] || !leaders[1]) continue;
+      const aggr = (leaders[0].genome.aggression + leaders[1].genome.aggression) * 0.5;
+      const hungry = (leaders[0].hunger + leaders[1].hunger) / 200;
+      const monolith = this.monoliths.length > 0 && this.knows.has('faith');
+      const pressure = this.weather.droughtT > 0 ? 0.25 : this.famineActive ? 0.22 : 0;
+      const chance = dtSafe(0.0015 + aggr * 0.0022 + hungry * 0.003 + pressure * 0.012 + (monolith ? 0.007 : 0));
+      if (this.rand() < chance) {
+        this.setFeud(a.id, b.id, true);
+        const title = monolith ? 'A Holy War' : 'A Feud Over the Lean Earth';
+        const keyEvt = `auto_feud_${key}_${Math.floor(this.time / 60)}`;
+        if (!this.milestones.has(keyEvt)) {
+          this.milestones.add(keyEvt);
+          this.log(title, monolith
+            ? `Both the ${a.name} and the ${b.name} claim the Black Obelisk. Prayers turn to war cries; raids begin before the week is out.`
+            : `Hunger and pride curdle between the ${a.name} and the ${b.name}. Raids flare along the paths, and blood is answered with blood.`, 'war', true);
+          if (monolith) this.religion.holyWars++;
+        }
+      }
+    }
+  }
+
+  updatePlague(dt) {
+    if (this.cooldowns.plague > 0) this.cooldowns.plague = Math.max(0, this.cooldowns.plague - dt);
+    if (!this.plague.active) return;
+    let infected = 0;
+    for (const a of this.agents) {
+      if (a.dead) continue;
+      if (a.infection > 0) {
+        infected++;
+        a.infection -= dt;
+        a.sickT = 0.2;
+        if (a.infection <= 0) { a.infection = 0; a.immune = 18; a.health = Math.min(a.maxHealth, a.health + 12); }
+      } else if (a.immune <= 0) {
+        // contagion by proximity to the sick
+        for (const b of this.agents) {
+          if (b.dead || b.infection <= 0) continue;
+          if (b === a) continue;
+          const d = (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
+          if (d < 2.8 && this.rand() < dt * 0.11 * (1.3 - a.genome.diseaseResist)) { a.infection = 14 + this.rand() * 11; a.sickT = 0.2; break; }
+        }
+      }
+    }
+    this.plague.infected = infected;
+    if (infected === 0) {
+      this.plague.active = false;
+      this.log('The Coughing Ends', `The ${this.plague.name || 'plague'} burns itself out, leaving ${this.plague.deaths} dead and a wary quiet behind it.`, 'plague', false);
+    }
+  }
+
+  updateBones(dt) {
+    // fade very old decals; nothing else required
+    for (const b of this.blood) if (b.alpha > 0.12) b.alpha -= dt * 0.008;
+  }
+
+  autoEvents(dt) {
+    // famine surveillance
+    let sumHunger = 0, n = 0;
+    for (const a of this.agents) { if (!a.dead) { sumHunger += a.hunger; n++; } }
+    const avg = n ? sumHunger / n : 0;
+    if (avg > 68) this.famineT += dt; else this.famineT = Math.max(0, this.famineT - dt * 0.4);
+    if (this.famineT > 12 && !this.famineActive && this.time - this.lastFamine > 80) {
+      this.famineActive = true; this.lastFamine = this.time;
+      const names = ['The Great Northern Famine', 'The Long Hunger', 'The Grey Harvest', 'The Winter of Empty Bowls'];
+      const title = names[Math.floor(this.rand() * names.length)];
+      this.log(`${title}`, `Hunger stalks every camp. Grain stores empty, beasts grow scarce, and the weakest begin to eye their neighbours' bowls.`, 'famine', true);
+    }
+    if (this.famineActive && avg < 48) {
+      this.famineActive = false;
+      this.log('Granaries Refilled', 'The lean season breaks. Full bowls quiet old quarrels, for now.', 'famine');
+    }
+    // natural discoveries for law etc. through social context
+    if (!this.knows.has('law') && this.knows.has('fire')) {
+      for (const c of this.clans) {
+        if (c.hidden || c.id === 'outlaw' || !c.leaderId) continue;
+        const leader = this.agent(c.leaderId);
+        if (!leader) continue;
+        const social = this.nearClanmates(leader, 5) >= 1 && this.nearStructure(leader, ['campfire', 'workshop', 'shrine'], 9);
+        if (social && this.rand() < dt * 0.07) {
+          this.discoverTech('law', leader); break;
+        }
+      }
+    }
+    // Bounty/drought gentle auto scheduling for weather (no need to spam logs)
+    if (this.plague.active) {
+      this.plague.deaths = this.agents.filter(a => a.dead && a.deathCause === 'plague').length;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Divine powers
+  // ---------------------------------------------------------------------------
+
+  powerPlague() {
+    if (this.cooldowns.plague > 0) return false;
+    this.cooldowns.plague = 12;
+    const alive = this.agents.filter(a => !a.dead && a.infection <= 0);
+    if (!alive.length) return false;
+    // infect agents near the middle of the most crowded band
+    const sorted = alive.slice().sort((a, b) => {
+      const ca = this.clanOf(a), cb = this.clanOf(b);
+      return (cb.pop + cb.structures * 2) - (ca.pop + ca.structures * 2);
+    });
+    let infected = 0;
+    for (const a of sorted.slice(0, 4)) {
+      if (a.dead) continue;
+      a.infection = 16 + this.rand() * 12; a.sickT = 0.2; a.immune = 0; infected++;
+    }
+    if (!this.plague.active) {
+      this.plague.active = true;
+      this.plague.deaths = 0;
+      this.plague.started = this.time;
+      const titles = ['The Coughing Plague', 'The Grey Fever', 'The Wasting', 'The Shaking Sickness'];
+      this.plague.name = titles[Math.floor(this.rand() * titles.length)];
+      this.log(this.plague.name, `A fever takes root in ${infected} bodies. It travels by breath and touch; the clans have no remedy but distance — and they barely understand that.`, 'plague', true);
+    } else {
+      this.log('The Sickness Spreads', `${infected} more souls catch the ${this.plague.name}. Fear races ahead of the fever.`, 'plague');
+    }
+    return true;
+  }
+
+  powerDrought() {
+    if (this.cooldowns.drought > 0) return false;
+    this.cooldowns.drought = 8;
+    this.weather.droughtT = 55;
+    this.weather.precipTarget = 0;
+    this.log('The Sky Closes', 'The clouds thin to a memory. Wells sink, the river shrinks, and grain patches wither under a hard white sun. Rival bands will fight over fertile banks.', 'weather', true);
+    return true;
+  }
+
+  powerBounty() {
+    if (this.cooldowns.bounty > 0) return false;
+    this.cooldowns.bounty = 8;
+    this.weather.bountyT = 50;
+    this.weather.droughtT = 0;
+    this.log('A Grey Bounty', 'Warm rain drifts over the valley for days. Berries swell, grain ripens, and every hidden root seems to call out to be gathered.', 'weather', true);
+    return true;
+  }
+
+  powerSmite(x, z) {
+    if (this.cooldowns.smite > 0) return false;
+    this.cooldowns.smite = 6;
+    this.lastFlash = { x, z, t: this.time };
+    let struck = 0;
+    for (const a of this.agents) {
+      if (a.dead) continue;
+      const d = (a.x - x) ** 2 + (a.z - z) ** 2;
+      if (d < 9) {
+        a.health -= 55 - d * 4; a.fear = Math.min(100, a.fear + 55); a.scars += 2; struck++;
+        if (a.health <= 0) this.killAgent(a, 'lightning');
+      }
+    }
+    this.log('The Sky Strikes', `A white blade of lightning splits the sky and blasts the earth${struck ? `, felling ${struck} nearby` : ''}. The clans see an omen — some will build shrines, some will blame their enemies.`, 'omen', true);
+    // superstition: chance to accelerate faith discovery near stones
+    if (!this.knows.has('faith') && this.knows.has('fire')) {
+      const a = this.agents.find(a => !a.dead);
+      if (a) { const t = TECHS.faith; if (t.requires.every(r => this.knows.has(r))) this.discoverTech('faith', a); }
+    }
+    return true;
+  }
+
+  placeMonolith(x, z) {
+    if (this.cooldowns.monolith > 0) return false;
+    this.cooldowns.monolith = 10;
+    x = clamp(x, -38, 38); z = clamp(z, -38, 38);
+    const m = { id: this.monolithId++, kind: 'monolith', x, z, y: groundHeight(x, z), amount: Infinity, alive: true, regrow: 0, respawn: 0, phase: this.rand() * 6, scale: 1.35 };
+    this.monoliths.push(m);
+    this.resources.push(m);
+    this.log('The Black Obelisk', 'A seamless black obelisk falls from an empty sky and plants itself in the earth with a sound like a closing door. It is cold, scriptless, and utterly unbreakable. Every band wants it.', 'omen', true);
+    for (const a of this.agents) {
+      if (a.dead) continue;
+      const d = (a.x - x) ** 2 + (a.z - z) ** 2;
+      if (d < 900) a.fear = Math.min(100, a.fear + 28);
+    }
+    // Faith is forced by the omen; all clans now want a shrine near it.
+    if (!this.knows.has('faith')) {
+      const a = this.agents.find(a => !a.dead) || null;
+      const t = TECHS.faith;
+      if (a && t.requires.every(r => this.knows.has(r))) {
+        this.knows.add('faith');
+        this.knowledge.set('faith', { discovererId: a.id, discoverer: a.name, clan: a.clan, time: this.time, day: this.day, year: this.year });
+        this.milestones.add('discovery_faith');
+        this.log(t.title, `The black stone is read as a sign. ${t.text}`, 'faith', true);
+        a.discoveries.push({ id: 'faith', time: this.time, day: this.day });
+      }
+    }
+    for (const c of this.clans) {
+      if (c.hidden || c.id === 'outlaw') continue;
+      for (const o of this.clans) {
+        if (o.id === c.id || o.hidden || o.id === 'outlaw') continue;
+        const key = [c.id, o.id].sort().join('|');
+        if (!this.feuds.has(key) && this.rand() < 0.65) this.setFeud(c.id, o.id, true);
+      }
+      // drop any existing shrine plan so it can be re-sited nearer the obelisk
+      if (!this.hasStructure(c.id, 'shrine', true)) {
+        const site = this.structures.find(s => s.clan === c.id && s.type === 'shrine' && !s.built);
+        if (site) { this.structures = this.structures.filter(s => s !== site); }
+      }
+    }
+    this.first('monolith_war', () => this.log('War for the Black Stone', 'Three banners converge on the fallen obelisk. Shrines and blood will be raised on the same ground.', 'war', true));
+    this.cooldowns.monolith = 10;
+    return m;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Snapshot data for HUD & inspector
+  // ---------------------------------------------------------------------------
+
+  getSummary() {
+    const alive = this.agents.filter(a => !a.dead);
+    const counts = {};
+    for (const a of alive) counts[a.clan] = (counts[a.clan] || 0) + 1;
+    const totalFood = alive.reduce((s, a) => s + a.inv.food, 0);
+    const avgHunger = alive.length ? alive.reduce((s, a) => s + a.hunger, 0) / alive.length : 0;
+    const avgCold = alive.length ? alive.reduce((s, a) => s + a.cold, 0) / alive.length : 0;
+    const era = this.eraInfo();
+    let skills = 0; for (const a of alive) skills += a.discoveries.length;
+    return {
+      pop: alive.length, counts, totalFood: Math.round(totalFood), avgHunger, avgCold,
+      era, weather: this.getWeatherLabel(), weatherState: this.weather,
+      day: this.day, year: this.year, time: this.time, hour: this.hour,
+      infected: alive.filter(a => a.infection > 0).length,
+      births: alive.filter(a => a.parents.length).length,
+      techs: this.knows.size, techTotal: TECH_ORDER.length,
+      structures: this.structures.filter(s => s.built).length,
+      sites: this.structures.filter(s => !s.built).length,
+      kingId: this.kingId || null, clanList: this.clans,
+      feuds: this.feuds.size, rites: Math.floor(this.religion.rites), cult: this.religion.cult,
+    };
+  }
+
+  relationLabel(a, b) {
+    if (a === b) return 'Kin';
+    if (a === 'outlaw' || b === 'outlaw') return 'Outlaw';
+    return this.feuds.has([a, b].sort().join('|')) ? 'Feud' : 'Neutral';
+  }
+}
+
+function dtSafe(v) { return v; }
