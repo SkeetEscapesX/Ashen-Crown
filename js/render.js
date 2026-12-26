@@ -1170,13 +1170,18 @@ export class AshenRenderer {
     c.addEventListener('contextmenu', e => e.preventDefault());
     c.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
-      c.setPointerCapture(e.pointerId);
+      if (e.cancelable) e.preventDefault();
+      try { c.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or already released */ }
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, start: performance.now(), g: this.groundPoint(e.clientX, e.clientY) });
-      this.gestureMoved = false;
-      if (this.pointers.size === 2) {
+      if (this.pointers.size === 1) {
+        this.gestureMoved = false;
+        this.pinchStart = 0;
+      } else if (this.pointers.size === 2) {
+        this.gestureMoved = true;
         const pts = [...this.pointers.values()];
         this.pinchStart = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         this.pinchZoom = this.zoomGoal;
+        this.pinchGround = this.groundPoint((pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2);
       }
       if (this.callbacks.onInteract) this.callbacks.onInteract();
     });
@@ -1189,27 +1194,35 @@ export class AshenRenderer {
         }
         return;
       }
-      const pg = this.groundPoint(e.clientX, e.clientY);
+      if (e.cancelable) e.preventDefault();
+      p.x = e.clientX; p.y = e.clientY;
       if (this.pointers.size === 1) {
+        const pg = this.groundPoint(e.clientX, e.clientY);
         if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 5) this.gestureMoved = true;
         if (this.gestureMoved) {
           this.targetGoal.x = clamp(this.targetGoal.x - (pg.x - p.g.x), -38, 38);
           this.targetGoal.z = clamp(this.targetGoal.z - (pg.z - p.g.z), -38, 38);
           p.g = pg; this.followId = null;
         }
-      } else if (this.pointers.size === 2) {
+      } else if (this.pointers.size >= 2) {
         this.gestureMoved = true;
         const pts = [...this.pointers.values()];
         const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        const midX = (pts[0].x + pts[1].x) / 2, midY = (pts[0].y + pts[1].y) / 2;
         if (this.pinchStart > 10) {
-          const f = clamp(dist / this.pinchStart, 0.5, 2.2);
+          const f = clamp(dist / this.pinchStart, 0.45, 2.4);
           this.zoomGoal = clamp(this.pinchZoom * f, 0.62, 3.3);
         }
-        this.targetGoal.x = clamp(this.targetGoal.x - (pg.x - p.g.x), -38, 38);
-        this.targetGoal.z = clamp(this.targetGoal.z - (pg.z - p.g.z), -38, 38);
-        p.g = pg;
+        const mg = this.groundPoint(midX, midY);
+        if (this.pinchGround) {
+          this.targetGoal.x = clamp(this.targetGoal.x - (mg.x - this.pinchGround.x), -38, 38);
+          this.targetGoal.z = clamp(this.targetGoal.z - (mg.z - this.pinchGround.z), -38, 38);
+        }
+        this.pinchGround = mg;
+        this.followId = null;
+        // keep the remaining pointer's anchor fresh if one finger lifts first
+        for (const q of pts) q.g = this.groundPoint(q.x, q.y);
       }
-      p.x = e.clientX; p.y = e.clientY;
     });
     const up = (e) => {
       const p = this.pointers.get(e.pointerId);
@@ -1219,6 +1232,13 @@ export class AshenRenderer {
       const elapsed = performance.now() - p.start;
       this.pointers.delete(e.pointerId);
       if (this.pointers.size < 2) this.pinchStart = 0;
+      if (this.pointers.size === 1) {
+        // a pinch left one finger down: anchor it so dragging continues without a jump
+        const rest = [...this.pointers.values()][0];
+        rest.g = this.groundPoint(rest.x, rest.y);
+        rest.sx = rest.x; rest.sy = rest.y;
+        this.gestureMoved = true;
+      }
       if (wasSingle && e.type === 'pointerup' && !moved && elapsed < 650) {
         if (this.placement) {
           const gp = this.groundPoint(e.clientX, e.clientY);
@@ -1234,6 +1254,9 @@ export class AshenRenderer {
     };
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
+    // Safari fallback: keep two-finger gestures from scrolling/zooming the page under the canvas.
+    c.addEventListener('touchstart', (e) => { if (e.cancelable && e.touches.length > 1) e.preventDefault(); }, { passive: false });
+    c.addEventListener('touchmove', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
       const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.04 : 0.0012));
@@ -1322,4 +1345,5 @@ export class AshenRenderer {
 }
 
 function isWaterAt(x, z) { return heightAt(x, z) < WATER_Y - 0.04; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function clamp01(v) { return Math.max(0, Math.min(1, v)); }
