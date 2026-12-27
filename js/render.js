@@ -222,6 +222,23 @@ export class AshenRenderer {
       ice: new THREE.MeshStandardMaterial({ color: 0xa9cad6, roughness: 0.3, metalness: 0.1, transparent: true, opacity: 0.92 }),
       hay: new THREE.MeshStandardMaterial({ color: 0x9f8748, roughness: 0.98 }),
       shield: new THREE.MeshStandardMaterial({ color: 0x6e4f36, roughness: 0.86 }),
+      royalCloak: new THREE.MeshStandardMaterial({ color: 0x7a1f2c, roughness: 0.78, metalness: 0.06, emissive: 0x24070b, emissiveIntensity: 0.45 }),
+      regentCloak: new THREE.MeshStandardMaterial({ color: 0x1f4f5f, roughness: 0.82, emissive: 0x06191f, emissiveIntensity: 0.35 }),
+      heirCloak: new THREE.MeshStandardMaterial({ color: 0x6b5a34, roughness: 0.84, emissive: 0x1a1406, emissiveIntensity: 0.3 }),
+      claimantCloak: new THREE.MeshStandardMaterial({ color: 0x5a1e1e, roughness: 0.86, emissive: 0x1e0606, emissiveIntensity: 0.35 }),
+      heirCrown: new THREE.MeshStandardMaterial({ color: 0xead9a8, roughness: 0.35, metalness: 0.7, emissive: 0x3a2d0c, emissiveIntensity: 0.35 }),
+      regentCrown: new THREE.MeshStandardMaterial({ color: 0xb8dbe2, roughness: 0.32, metalness: 0.75, emissive: 0x12333b, emissiveIntensity: 0.4 }),
+      markGold: new THREE.MeshBasicMaterial({ color: 0xffd15c }),
+      markBronze: new THREE.MeshBasicMaterial({ color: 0xd9a05a }),
+      markPale: new THREE.MeshBasicMaterial({ color: 0xf5e3b0 }),
+      markSilver: new THREE.MeshBasicMaterial({ color: 0x9ee0ee }),
+      markRed: new THREE.MeshBasicMaterial({ color: 0xff5a48 }),
+    };
+    this.markerMats = { gold: this.mats.markGold, bronze: this.mats.markBronze, pale: this.mats.markPale, silver: this.mats.markSilver, red: this.mats.markRed };
+    this.royalGlowMats = {
+      gold: new THREE.SpriteMaterial({ map: this.glowTex, color: 0xffd176, transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending }),
+      silver: new THREE.SpriteMaterial({ map: this.glowTex, color: 0x93d8f0, transparent: true, opacity: 0.52, depthWrite: false, blending: THREE.AdditiveBlending }),
+      red: new THREE.SpriteMaterial({ map: this.glowTex, color: 0xff6a56, transparent: true, opacity: 0.62, depthWrite: false, blending: THREE.AdditiveBlending }),
     };
     this.clanMats = {};
     for (const c of CLAN_DEFS) {
@@ -229,6 +246,7 @@ export class AshenRenderer {
         shirt: new THREE.MeshStandardMaterial({ color: new THREE.Color(c.tint), roughness: 0.95 }),
         pants: new THREE.MeshStandardMaterial({ color: new THREE.Color(c.dark), roughness: 0.97 }),
         banner: new THREE.MeshBasicMaterial({ color: new THREE.Color(c.tint), side: THREE.DoubleSide }),
+        cloak: new THREE.MeshStandardMaterial({ color: new THREE.Color(c.tint), roughness: 0.84, emissive: new THREE.Color(c.dark), emissiveIntensity: 0.28 }),
       };
     }
     this.skinMats = [0xd6a47f, 0xc08a63, 0x9e6f4f, 0xe0b896, 0x7f5a41].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
@@ -259,6 +277,7 @@ export class AshenRenderer {
       animalBody: new THREE.BoxGeometry(0.62, 0.46, 1.0),
       animalHead: new THREE.BoxGeometry(0.36, 0.32, 0.4),
       horn: new THREE.ConeGeometry(0.045, 0.22, 4),
+      marker: new THREE.OctahedronGeometry(0.13, 0),
     };
     this.geos.animalBody = this.geos.animalBody;
   }
@@ -800,6 +819,9 @@ export class AshenRenderer {
     const crown2 = new THREE.Mesh(this.geos.crown, this.mats.gold); crown2.rotation.x = Math.PI / 2; crown2.position.y = 0.2; crown2.visible = false; head.add(crown2);
     const hood = new THREE.Mesh(this.geos.hood, new THREE.MeshStandardMaterial({ color: 0x18151d, roughness: 0.95 })); hood.position.y = 0.24; hood.visible = false; head.add(hood);
     const sick = new THREE.Mesh(this.geos.sick, new THREE.MeshBasicMaterial({ color: 0x7ad36a })); sick.position.y = 2.18; sick.visible = false; g.add(sick);
+    // floating dignity marker above the head: crowns, circlets and crisis flames
+    const marker = new THREE.Mesh(this.geos.marker, this.mats.markGold); marker.position.y = 2.34; marker.visible = false; g.add(marker);
+    const markGlow = new THREE.Sprite(this.royalGlowMats.gold); markGlow.position.y = 2.34; markGlow.scale.set(0.95, 0.95, 1); markGlow.visible = false; g.add(markGlow);
     // weapons
     const weapons = {};
     const club = new THREE.Mesh(this.geos.club, this.mats.wood); club.position.set(0, -0.5, 0.36); club.rotation.x = -0.5; weapons.club = club;
@@ -808,7 +830,7 @@ export class AshenRenderer {
     const sword = new THREE.Group(); const sb = new THREE.Mesh(this.geos.swordBlade, this.mats.metal); sb.position.z = 0.64; const sg = new THREE.Mesh(this.geos.swordGuard, this.mats.rust); sg.position.z = 0.18; const sh = new THREE.Mesh(this.geos.club, this.mats.woodDark); sh.scale.set(0.55, 0.55, 0.3); sh.position.z = 0.02; sword.add(sb, sg, sh); sword.position.set(0, -0.5, 0.05); weapons.sword = sword;
     for (const k of Object.keys(weapons)) { weapons[k].visible = false; armR.add(weapons[k]); if (weapons[k].isMesh) weapons[k].castShadow = true; else weapons[k].traverse(m => { if (m.isMesh) m.castShadow = true; }); }
     g.add(legL, legR, armL, armR);
-    g.userData = { parts: { legL, legR, armL, armR, torso, head, cloaks: cloak, armor, shield, crown, crown2, hood, sick, weapons, hairl: legMeshL, hairr: legMeshR, armMeshL, armMeshR }, clan: a.clan, skin, hair };
+    g.userData = { parts: { legL, legR, armL, armR, torso, head, cloaks: cloak, armor, shield, crown, crown2, hood, sick, marker, markGlow, weapons, hairl: legMeshL, hairr: legMeshR, armMeshL, armMeshR }, clan: a.clan, skin, hair };
     g.traverse(o => { if (o.isMesh) { o.frustumCulled = true; } });
     return g;
   }
@@ -886,16 +908,55 @@ export class AshenRenderer {
         bob = Math.sin(t * 1.4 + a.id) * 0.012;
       }
       g.position.y = a.y + bob;
-      // gear visibility
+      // gear and royal marks
       pp.armor.visible = a.armor > 0;
-      const leader = a.title === 'Chief' || a.title === 'High King';
-      pp.cloaks.visible = a.cloak || leader || a.title === 'Bandit';
-      if (pp.cloaks.visible) pp.cloaks.material = a.title === 'High King' ? this.clanMats.red.banner : (a.cult ? this.mats.hide : this.leatherMat);
-      pp.crown.visible = a.title === 'High King';
-      pp.crown2.visible = a.title === 'Chief' && a.title !== 'High King';
-      pp.hood.visible = a.title === 'Bandit';
+      const dg = a.dignity || {};
+      const isHighKing = !!dg.highKing, isChief = !!dg.chief, isCrownHeir = !!dg.crownHeir, isHeir = !!dg.heir, isRegent = !!dg.regent, isClaimant = !!dg.claimant;
+      const royal = isHighKing || isChief || isCrownHeir || isHeir || isRegent;
+      const clanM = this.clanMats[a.clan] || this.clanMats.red;
+      pp.cloaks.visible = a.cloak || royal || isClaimant || a.clan === 'outlaw';
+      if (pp.cloaks.visible) {
+        if (isHighKing) pp.cloaks.material = this.mats.royalCloak;
+        else if (isChief) pp.cloaks.material = clanM.cloak;
+        else if (isCrownHeir || isHeir) pp.cloaks.material = this.mats.heirCloak;
+        else if (isRegent) pp.cloaks.material = this.mats.regentCloak;
+        else if (isClaimant) pp.cloaks.material = this.mats.claimantCloak;
+        else pp.cloaks.material = this.leatherMat;
+      }
+      pp.crown.visible = isHighKing;
+      pp.crown2.visible = !isHighKing && (isChief || isCrownHeir || isHeir || isRegent);
+      if (pp.crown2.visible) {
+        pp.crown2.material = isRegent ? this.mats.regentCrown : (isChief || isCrownHeir) ? this.mats.gold : this.mats.heirCrown;
+        pp.crown2.scale.setScalar(isChief ? 1.04 : isRegent ? 0.98 : isCrownHeir ? 0.9 : 0.82);
+      }
+      pp.hood.visible = a.clan === 'outlaw';
       pp.sick.visible = a.infection > 0;
       if (pp.sick.visible) pp.sick.scale.setScalar(0.8 + Math.sin(t * 6 + a.id) * 0.25);
+      // floating dignity marker with halo
+      let markKind = null, markScale = 1;
+      if (isClaimant) { markKind = 'red'; markScale = 1.08; }
+      else if (isHighKing) { markKind = 'gold'; markScale = 1.28; }
+      else if (isCrownHeir) { markKind = 'pale'; markScale = 1.06; }
+      else if (isChief) { markKind = 'bronze'; markScale = 1.0; }
+      else if (isHeir) { markKind = 'pale'; markScale = 0.86; }
+      else if (isRegent) { markKind = 'silver'; markScale = 1.02; }
+      if (markKind) {
+        const my = 2.3 + Math.sin(t * 3 + a.id) * 0.055;
+        pp.marker.visible = true;
+        pp.marker.material = this.markerMats[markKind];
+        pp.marker.position.y = my;
+        pp.marker.scale.setScalar(markScale);
+        pp.marker.rotation.y = t * 1.6 + a.id * 0.7;
+        pp.marker.rotation.x = Math.sin(t * 2.1 + a.id) * 0.2;
+        pp.markGlow.visible = true;
+        pp.markGlow.material = markKind === 'red' ? this.royalGlowMats.red : markKind === 'silver' ? this.royalGlowMats.silver : this.royalGlowMats.gold;
+        const gs = (markKind === 'red' ? 1.38 : markKind === 'gold' ? 1.3 : 1.06) + Math.sin(t * 4 + a.id) * 0.09;
+        pp.markGlow.scale.set(gs, gs, 1);
+        pp.markGlow.position.y = my;
+      } else {
+        pp.marker.visible = false;
+        pp.markGlow.visible = false;
+      }
       pp.shield.visible = a.armor > 0 || a.weapon === 'sword' || (a.weapon === 'axe' && sim.knows.has('forging'));
       for (const k of Object.keys(pp.weapons)) {
         const w = pp.weapons[k];

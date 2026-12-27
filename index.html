@@ -63,6 +63,7 @@
     <div class="era-meter"><i id="eraBar"></i></div>
     <small id="eraSub">Nothing yet discovered</small>
   </div>
+  <div class="crown-block" id="crownBlock" aria-label="High crown and succession"></div>
   <div class="stat-grid">
     <div class="stat"><span>Souls</span><strong id="statPop">—</strong></div>
     <div class="stat"><span>Grain</span><strong id="statFood">—</strong></div>
@@ -142,7 +143,23 @@
   </div>
 
   <div data-panel="lineage" class="insp-panel" hidden>
-    <div id="lineageBody"></div>
+    <div class="family-wrap">
+      <div class="family-bar">
+        <button type="button" id="treeBack" class="tree-back" hidden>Back</button>
+        <div class="family-crumb" id="treeCrumb">Direct line</div>
+        <div class="family-zoom" role="group" aria-label="Family tree zoom">
+          <button type="button" id="treeZoomOut" aria-label="Zoom out">−</button>
+          <button type="button" id="treeZoomIn" aria-label="Zoom in">+</button>
+          <button type="button" id="treeFit">Fit</button>
+        </div>
+      </div>
+      <div class="family-canvas-wrap">
+        <canvas id="familyCanvas" aria-label="Family tree of ancestors and descendants. Drag to pan, pinch or scroll to zoom, tap a portrait to refocus."></canvas>
+      </div>
+      <div class="family-hint">Drag to pan · Pinch or scroll to zoom · Tap a portrait to refocus</div>
+    </div>
+    <div class="subhead">Inherited traits &amp; bloodline</div>
+    <div id="traitInheritance"></div>
     <div class="insp-actions">
       <button type="button" class="act-btn" id="locateBtn">Locate on the map</button>
       <button type="button" class="act-btn ghost" id="followBtn">Follow</button>

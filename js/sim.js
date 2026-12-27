@@ -314,6 +314,7 @@ export class AshenSim {
     this.uz = 0;
     this.usedNames = new Set();
     this.feuds = new Set();
+    this.feudUntil = new Map();
     this.religion = { rites: 0, cult: null, holyWars: 0 };
     this.plague = { active: false, infected: 0, deaths: 0, name: null, started: 0 };
     this.famineT = 0;
@@ -328,9 +329,20 @@ export class AshenSim {
     this.cooldowns = { plague: 0, drought: 0, bounty: 0, monolith: 0, smite: 0 };
     this.bonuses = { gather: 1, growth: 1 };
     this.spikeFor = 0;
+    this.kingId = null;
+    this.kingHeirId = null;
+    this.kingHeirBasis = null;
+    this.kingHeirSince = null;
+    this.kingRegentId = null;
+    this.kingCrisis = null;
+    this.kingHouse = null;
+    this.crownSince = null;
+    this.crises = [];
+    this.crisisSeq = 0;
 
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
+      heirId: null, heirBasis: null, heirSince: null, regentId: null, crisis: null,
       alive: true, pop: 0, food: 0, structures: 0, feuds: new Set(), lastSiteCheck: 0,
     }));
     this.clanMap = Object.fromEntries(this.clans.map(c => [c.id, c]));
@@ -444,13 +456,20 @@ export class AshenSim {
 
   freshName(sex) {
     const r = this.rand;
-    for (let tries = 0; tries < 80; tries++) {
+    for (let tries = 0; tries < 120; tries++) {
       const first = NAME_FIRST[Math.floor(r() * NAME_FIRST.length)];
-      if (this.usedNames.has(first) && tries < 60) continue;
-      let name = first;
-      if (this.usedNames.has(first)) name = `${first} ${NAME_EPITHET[Math.floor(r() * NAME_EPITHET.length)]}`;
-      if (tries > 50) name = `${first} ${Math.floor(r() * 89 + 10)}`;
+      if (!this.usedNames.has(first)) { this.usedNames.add(first); return first; }
+      const name = `${first} ${NAME_EPITHET[Math.floor(r() * NAME_EPITHET.length)]}`;
       if (!this.usedNames.has(name)) { this.usedNames.add(name); return name; }
+    }
+    for (const first of NAME_FIRST) {
+      if (!this.usedNames.has(first)) { this.usedNames.add(first); return first; }
+    }
+    for (const first of NAME_FIRST) {
+      for (const ep of NAME_EPITHET) {
+        const n = `${first} ${ep}`;
+        if (!this.usedNames.has(n)) { this.usedNames.add(n); return n; }
+      }
     }
     const n = `Wanderer ${this.usedNames.size + 1}`;
     this.usedNames.add(n);
@@ -492,7 +511,7 @@ export class AshenSim {
       x: opts.x != null ? opts.x : clanCenter[0] + (r() - 0.5) * 5,
       z: opts.z != null ? opts.z : clanCenter[1] + (r() - 0.5) * 5,
       y: 0, facing: r() * 6.28,
-      age, lifespan: 60 + genome.longevity * 28 + r() * 8,
+      age, lifespan: 68 + genome.longevity * 28 + r() * 8,
       health: 100, maxHealth: 100,
       hunger: opts.hunger != null ? opts.hunger : 15 + r() * 22,
       cold: opts.cold != null ? opts.cold : 6 + r() * 10,
@@ -504,7 +523,8 @@ export class AshenSim {
       weapon: null, weaponPref: { club: 0, axe: 0, spear: 0, sword: 0 },
       armor: 0, cloak: false,
       knows: new Set(), discoveries: [], kills: 0, scars: 0, ritualCount: 0, tributes: 0,
-      title: '', cult: null, outlawT: 0,
+      title: '', deadTitle: '', cult: null, outlawT: 0,
+      dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
       action: 'idle', target: null, targetPoint: null, targetKey: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
       pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
@@ -528,7 +548,7 @@ export class AshenSim {
       const r = this.rand;
       for (let i = 0; i < 12; i++) {
         const sex = i % 2 === 0 ? 'f' : 'm';
-        const age = i >= 10 ? 8 + r() * 3 : 16 + r() * 10;
+        const age = i >= 10 ? 8 + r() * 3 : 15 + r() * 8;
         const ang = r() * 6.28, rad = 1.2 + r() * 3.1;
         let x = clan.center[0] + Math.cos(ang) * rad, z = clan.center[1] + Math.sin(ang) * rad;
         if (isWater(x, z)) { x += 4 * Math.sign(x - riverX(z)); }
@@ -961,18 +981,39 @@ export class AshenSim {
   }
   setFeud(a, b, on) {
     const key = [a, b].sort().join('|');
-    if (on) this.feuds.add(key); else this.feuds.delete(key);
+    if (on) {
+      if (!this.feuds.has(key)) this.feudUntil.set(key, this.time + 30 + this.rand() * 35);
+      this.feuds.add(key);
+    } else {
+      this.feuds.delete(key);
+      this.feudUntil.delete(key);
+    }
+  }
+  updateFeuds() {
+    if (!this.feudUntil.size) return;
+    let ended = false;
+    for (const [key, until] of [...this.feudUntil]) {
+      if (this.time < until) continue;
+      const [ca, cb] = key.split('|');
+      this.setFeud(ca, cb, false);
+      const c1 = this.clanMap[ca], c2 = this.clanMap[cb];
+      if (c1 && c2 && !ended) {
+        ended = true;
+        this.log('Peace Is Sworn', `Bloodshed between the ${c1.name} and the ${c2.name} cools at last. Wounds are bound, grain is shared, and for a season the paths are quiet.`, 'duel', false);
+      }
+    }
   }
 
   nearestHostile(agent, maxDist) {
-    let best = null, bestD = maxDist * maxDist;
+    let best = null, bestAdult = null, bestD = maxDist * maxDist, bestAD = maxDist * maxDist;
     for (const o of this.agents) {
       if (o.dead || o === agent) continue;
       if (!this.isHostile(agent, o) && !(o.action === 'attack' && o.target === agent)) continue;
       const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
       if (d < bestD) { bestD = d; best = o; }
+      if (o.age >= 15 && d < bestAD) { bestAD = d; bestAdult = o; }
     }
-    return best;
+    return bestAdult || best;
   }
 
   nearestAnimal(agent, maxDist) {
@@ -1075,7 +1116,7 @@ export class AshenSim {
     const siteMissingGather = site && siteNeed;
     const hasGearMats = (this.knows.has('tools') && inv.wood >= 1 && inv.stone >= 1 && (!agent.weapon || weapon < 1.5)) || (this.knows.has('hunting') && inv.hide >= 1 && !agent.cloak) || (this.knows.has('forging') && inv.iron >= 2);
     const runeNear = this.nearestRune(agent, 7) != null;
-    const aggr = agent.genome.aggression + (agent.clan === 'outlaw' ? 0.25 : 0) + (this.feuds.size ? 0.15 : 0);
+    const aggr = (agent.genome.aggression + (agent.clan === 'outlaw' ? 0.25 : 0) + (this.feuds.size ? 0.15 : 0)) * (agent.age < 16 ? 0.5 : 1);
     return [
       hungry * 1.35 + (inv.food < 1 ? 0.45 : 0) + (s.food ? 0.42 : 0) + 0.14 + (agent.hunger > 70 ? 0.35 : 0), // forage
       (siteMissingGather ? 0.4 : 0) + (site && site.type === 'campfire' ? 0.3 : 0) + (missingMats ? 0.62 : 0) + (agent.greed / 100) * 0.2 + (hasSiteMats ? 0.24 : 0) + 0.1, // gather
@@ -1296,6 +1337,7 @@ export class AshenSim {
     this.updateAnimals(dt);
     this.updateAgents(dt);
     this.updateClans(dt);
+    this.updateCrises(dt);
     this.updatePlague(dt);
     this.updateBones(dt);
     if (this.spikeFor && this.time - this.lastSpikeAt > 1.4) this.spikeFor = 0;
@@ -1372,7 +1414,7 @@ export class AshenSim {
     for (const a of this.agents) {
       if (a.dead) continue;
       // --- biological aging & drives ---
-      a.age += dt / 11; // 1 year ≈ 11 seconds
+      a.age += dt / 13; // 1 year ≈ 13 seconds
       a.mateCd = Math.max(0, a.mateCd - dt);
       a.attackCd = Math.max(0, a.attackCd - dt);
       a.dopamine = Math.max(0, a.dopamine - dt * 0.3);
@@ -1436,12 +1478,10 @@ export class AshenSim {
   updateAgentStatus(a, dt, fireNear) {
     const clan = this.clanOf(a);
     if (!clan) return;
-    // Chief gives orders implicitly: title is derived from clan leadership.
-    if (clan.leaderId === a.id && a.title !== 'High King') a.title = 'Chief';
-    if (a.clan === 'outlaw') a.title = 'Bandit';
-    // Tribute: clanmates near their chief hand over a portion of food.
-    if (clan.leaderId && clan.leaderId !== a.id && a.inv.food > 3) {
-      const leader = this.agent(clan.leaderId);
+    // Tribute: clanmates near their ruler (chief, or regent if the chief is a child) hand over food.
+    const ruler = this.effectiveRuler(clan);
+    if (ruler && ruler.id !== a.id && a.inv.food > 3) {
+      const leader = ruler;
       if (leader && !leader.dead && leader.cult === a.cult) {
         const d2 = (a.x - leader.x) ** 2 + (a.z - leader.z) ** 2;
         if (d2 < 64 && this.rand() < dt * 0.15 && leader.dominance > 45) {
@@ -1462,12 +1502,12 @@ export class AshenSim {
         break;
       }
     }
-    // Outcasts: the starving and disloyal abandon their band.
-    if (a.clan !== 'outlaw' && a.age > 15) {
+    // Outcasts: the starving and disloyal abandon their band. Rulers and heirs do not slip away.
+    if (a.clan !== 'outlaw' && a.age > 15 && clan.leaderId !== a.id && clan.heirId !== a.id && clan.regentId !== a.id && this.kingId !== a.id && this.kingHeirId !== a.id) {
       if (a.hunger > 86 && a.loyalty < 46) a.outlawT += dt; else a.outlawT = Math.max(0, a.outlawT - dt * 0.5);
       if (a.outlawT > 11 && this.structures.length > 1 && this.knows.has('fire') && this.rand() < dt * 0.25) {
-        a.clan = 'outlaw'; a.title = 'Bandit'; a.loyalty = 30; a.outlawT = 0;
-        const c = this.clanMap.outlaw;
+        a.clan = 'outlaw'; a.loyalty = 30; a.outlawT = 0;
+        this.refreshTitles();
         if (!this.outlawLogged) {
           this.outlawLogged = true;
           this.log('Outlaws in the Dark Wood', `${a.name} abandons the ${clan.name} and slips into the woods. Starving and clanless, a bandit band begins to gather.`, 'outlaw', true);
@@ -1823,13 +1863,19 @@ export class AshenSim {
     mother.health = Math.max(20, mother.health - 7);
     mother.hunger = Math.min(100, mother.hunger + 8);
     this.addReward(mother, 8, true); this.addReward(father, 6, true);
-    if (this.first('first_birth', () => this.log('A Child of the Kin', `${baby.name} is born to ${mother.name} and ${father.name} — the first child of the valley, and the first born with a mind that is neither parent's.`, 'birth', true))) {
-      // logged
+    const royalParent = (p) => p && (this.kingId === p.id || this.kingRegentId === p.id || c.leaderId === p.id || c.regentId === p.id || (p.dignity && (p.dignity.heir || p.dignity.crownHeir)));
+    const royalBirth = royalParent(mother) || royalParent(father);
+    const firstBirth = this.first('first_birth', () => {});
+    if (firstBirth) {
+      this.log('A Child of the Kin', `${baby.name} is born to ${mother.name} and ${father.name} — the first child of the valley, and the first born with a mind that is neither parent's.`, 'birth', true);
+    } else if (royalBirth) {
+      this.log('A Royal Birth', `${baby.name} is born to ${mother.name} and ${father.name} of the ${c.name}. The clan marks the child as noble-born, and the line of succession stirs.`, 'birth', true);
+    } else {
+      this.log('A Birth in the Clan', `${baby.name} is born to ${mother.name} and ${father.name} of the ${c.name}. Another mouth, another pair of hands.`, 'birth');
     }
-    if ((mother.title === 'Chief' || father.title === 'Chief' || mother.title === 'High King' || father.title === 'High King') && this.time - this.lastBirthEvent > 40) {
-      this.lastBirthEvent = this.time;
-      this.log('A Royal Birth', `${baby.name}, child of ${father.name} and ${mother.name}, is wrapped in furs before the whole ${c.name}.`, 'birth');
-    }
+    if (c.leaderId === mother.id || c.leaderId === father.id) this.declareHeirFor(c, { quiet: false });
+    if (this.kingId === mother.id || this.kingId === father.id) this.declareCrownHeir({ quiet: false });
+    this.refreshTitles();
     return baby;
   }
 
@@ -1858,8 +1904,9 @@ export class AshenSim {
 
   attackAgent(a, b) {
     const w = a.weapon ? WEAPONS[a.weapon].bonus : 1;
-    const base = 7.5 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
+    const base = 5.6 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
     let dmg = base * w;
+    if (b.age < 16) dmg *= 0.65;
     if (b.armor > 0) dmg *= 0.68;
     if (b.cloak) dmg *= 0.92;
     if (b.action === 'rest' && b.stamina < 35) dmg *= 1.12;
@@ -1867,6 +1914,7 @@ export class AshenSim {
     if (this.clanOf(a)?.leaderId === a.id) dmg *= 1.08;
     b.health -= dmg;
     b.fear = Math.min(100, b.fear + 22 + dmg * 0.6);
+    if (b.health < 55 && b.action !== 'flee') { b.fear = Math.max(b.fear, 80); b.thinkTimer = Math.min(b.thinkTimer, 0.12); }
     b.scars += 1;
     b.hunger = Math.min(100, b.hunger + 1);
     a.dominance = Math.min(100, a.dominance + 0.6);
@@ -1877,17 +1925,19 @@ export class AshenSim {
     this.addReward(b, -1.6);
     // victim's kin may be drawn into a feud
     if (a.clan !== b.clan && a.clan !== 'outlaw' && b.clan !== 'outlaw') {
-      this.first(`feud_${[a.clan, b.clan].sort().join('_')}`, () => {
+      const feudKey = [a.clan, b.clan].sort().join('|');
+      if (!this.feuds.has(feudKey)) {
         this.setFeud(a.clan, b.clan, true);
         const c1 = this.clanMap[a.clan], c2 = this.clanMap[b.clan];
-        this.log('Feud Kindles', `${a.name} of the ${c1.name} strikes ${b.name} of the ${c2.name}. Old grievances are remembered, and the two bands will bleed for them.`, 'war', true);
-      });
+        const logKey = `feud_kindle_${feudKey}_${Math.floor(this.time / 60)}`;
+        if (c1 && c2 && !this.milestones.has(logKey)) {
+          this.milestones.add(logKey);
+          this.log('Feud Kindles', `${a.name} of the ${c1.name} strikes ${b.name} of the ${c2.name}. Old grievances are remembered, and the two bands will bleed for them.`, 'war', true);
+        }
+      }
     }
     if (b.health <= 0) {
       this.killAgent(b, 'slain', a);
-    } else if (b.action !== 'flee' && this.rand() < 0.55) {
-      // Respond in kind or flee; the victim's own brain will decide next tick.
-      if (b.health < 40) { b.fear = 90; }
     }
   }
 
@@ -1909,8 +1959,11 @@ export class AshenSim {
       this.addReward(killer, 6, true);
       killer.inv.food += a.inv.food * 0.6; a.inv.food *= 0.4;
       this.first('first_kill', () => this.log('The First Blood Feud', `${killer.name} kills ${a.name} of the ${this.clanMap[a.clan].name}. The valley learns that one hand can end another.`, 'war', true));
-      if (a.title === 'High King' || a.title === 'Chief') {
-        this.log('A Crown Falls', `${a.name}, ${a.title} of the ${this.clanMap[a.clan]?.name || 'outlaws'}, is slain by ${killer.name}.`, 'war', true);
+      const deadClan = this.clanMap[a.clan];
+      if (this.kingId === a.id) {
+        this.log('A Crown Falls', `${a.name}, High King of the valley, is slain by ${killer.name}.`, 'war', true);
+      } else if (deadClan && deadClan.leaderId === a.id) {
+        this.log('A Chief Falls', `${a.name}, Chief of the ${deadClan.name}, is slain by ${killer.name}. The clan looks to the heir.`, 'war', true);
       }
     }
     // starvation / cold events occasionally
@@ -1920,15 +1973,10 @@ export class AshenSim {
     }
     if (a.clan === 'outlaw') { /* no clan structure */ }
     const clan = this.clanMap[a.clan];
-    if (clan && clan.leaderId === a.id) {
-      clan.leaderId = null;
-      if (clan.kingId === a.id) {
-        clan.kingId = null;
-        if (this.kingId === a.id) this.kingId = null;
-        for (const c of this.clans) if (c.kingId === a.id) c.kingId = null;
-      }
-      this.assignChiefs(false, clan.id);
-    }
+    const isRuler = (clan && clan.leaderId === a.id) || this.kingId === a.id;
+    const isRoyalKin = (clan && (clan.heirId === a.id || clan.regentId === a.id)) || this.kingHeirId === a.id || this.kingRegentId === a.id;
+    if (isRuler || isRoyalKin) a.deadTitle = a.title || a.deadTitle || '';
+    this.handleSuccessionOnDeath(a);
     this.first('first_death', () => this.log('The First Grave', `${a.name} of the ${this.clanMap[a.clan]?.name || 'clanless'} dies (${cause}). The clan lays stones over the body and learns to mourn.`, 'death', true));
   }
 
@@ -1959,82 +2007,667 @@ export class AshenSim {
     if (this.uz <= 0) {
       this.uz = 1.1;
       this.assignChiefs(false);
+      this.ensureHeirs();
       this.evaluateKingship();
       this.autoFeuds();
+      this.updateFeuds();
+      this.refreshTitles();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dynasty, heirs, regency and succession
+  // ---------------------------------------------------------------------------
+
+  effectiveRuler(clan) {
+    if (!clan) return null;
+    const leader = clan.leaderId ? this.agent(clan.leaderId) : null;
+    if (!leader || leader.dead) return null;
+    if (leader.age < 16 && clan.regentId) {
+      const regent = this.agent(clan.regentId);
+      if (regent && !regent.dead) return regent;
+    }
+    return leader;
+  }
+
+  childCandidates(leader, clanId) {
+    const out = [];
+    for (const cid of leader.children || []) {
+      const a = this.agent(cid);
+      if (a && !a.dead && a.clan === clanId) out.push(a);
+    }
+    return out;
+  }
+
+  bloodKinCandidates(leader, clanId) {
+    const seen = new Set([leader.id]);
+    const out = [];
+    const add = (a) => {
+      if (a && !a.dead && a.clan === clanId && a.age >= 15 && !seen.has(a.id)) { seen.add(a.id); out.push(a); }
+    };
+    const parents = (leader.parents || []).map(id => this.agent(id)).filter(Boolean);
+    for (const p of parents) {
+      for (const sibId of p.children || []) add(this.agent(sibId));
+      for (const gpId of p.parents || []) {
+        const gp = this.agent(gpId);
+        if (!gp) continue;
+        for (const uId of gp.children || []) {
+          const u = this.agent(uId);
+          if (!u) continue;
+          add(u);
+          for (const cousinId of u.children || []) add(this.agent(cousinId));
+        }
+      }
+    }
+    return out;
+  }
+
+  meritCandidates(clanId, excludeIds = []) {
+    const ex = new Set(excludeIds);
+    const out = [];
+    for (const a of this.agents) {
+      if (!a.dead && a.clan === clanId && a.age >= 15 && !ex.has(a.id)) out.push(a);
+    }
+    return out;
+  }
+
+  heirScore(a) {
+    if (!a || a.dead) return -Infinity;
+    return (a.age >= 16 ? 140 : 0) + Math.min(a.age, 40) * 2.4 + a.dominance * 0.5 + a.genome.muscle * 26 + a.kills * 5 + a.discoveries.length * 6 + a.tributes * 0.4;
+  }
+
+  meritScore(a) {
+    return a.dominance * 0.65 + a.kills * 15 + a.inv.food * 1.1 + a.genome.muscle * 24 + a.tributes * 0.7 + a.discoveries.length * 8 + a.genome.aggression * 14;
+  }
+
+  selectClanHeirFor(leader, clanId, excludeIds = []) {
+    const ex = new Set(excludeIds);
+    ex.add(leader.id);
+    let pool = this.childCandidates(leader, clanId).filter(a => !ex.has(a.id));
+    let basis = 'child';
+    if (!pool.length) {
+      pool = this.bloodKinCandidates(leader, clanId).filter(a => !ex.has(a.id));
+      basis = 'blood kin';
+    }
+    if (!pool.length) {
+      pool = this.meritCandidates(clanId, [...ex]).filter(a => !ex.has(a.id));
+      basis = 'chosen successor';
+    }
+    if (!pool.length) return null;
+    pool.sort((a, b) => this.heirScore(b) - this.heirScore(a));
+    const best = pool[0];
+    let label;
+    if (basis === 'child') label = best.age < 16 ? (pool.length > 1 ? 'eldest/strongest child heir' : 'child heir') : (pool.length > 1 ? 'strongest/eldest child' : 'only child');
+    else if (basis === 'blood kin') label = 'nearest blood kin';
+    else label = 'chosen successor';
+    return { agent: best, basis, label, pool };
+  }
+
+  selectCrownHeirFor(king, excludeIds = []) {
+    const ex = new Set(excludeIds);
+    ex.add(king.id);
+    let pool = [];
+    let basis = 'child';
+    const kclan = this.clanMap[king.clan];
+    if (kclan && kclan.id !== 'outlaw') {
+      pool = this.childCandidates(king, king.clan).filter(a => !ex.has(a.id));
+      if (!pool.length) {
+        pool = this.bloodKinCandidates(king, king.clan).filter(a => !ex.has(a.id));
+        basis = 'blood kin';
+      }
+    }
+    if (!pool.length) {
+      basis = 'chosen successor';
+      for (const a of this.agents) {
+        if (a.dead || ex.has(a.id) || a.age < 15) continue;
+        const cl = this.clanMap[a.clan];
+        const isOtherChief = cl && cl.id !== 'outlaw' && cl.leaderId === a.id;
+        const isOwnClan = a.clan === king.clan && king.clan !== 'outlaw';
+        if (isOtherChief || isOwnClan) pool.push(a);
+      }
+    }
+    if (!pool.length) return { agent: null, basis, label: basis, pool: [] };
+    const score = (a) => this.heirScore(a) + (this.clanMap[a.clan]?.leaderId === a.id ? 26 : 0);
+    pool.sort((a, b) => score(b) - score(a));
+    const best = pool[0];
+    let label;
+    if (basis === 'child') label = best.age < 16 ? (pool.length > 1 ? 'eldest/strongest child heir' : 'child heir') : (pool.length > 1 ? 'strongest/eldest child' : 'only child');
+    else if (basis === 'blood kin') label = 'nearest blood kin';
+    else label = 'chosen successor';
+    return { agent: best, basis, label, pool };
+  }
+
+  declareHeirFor(clan, opts = {}) {
+    if (!clan || clan.id === 'outlaw') return null;
+    const leader = clan.leaderId ? this.agent(clan.leaderId) : null;
+    if (!leader || leader.dead || leader.clan !== clan.id) return null;
+    const sel = this.selectClanHeirFor(leader, clan.id);
+    if (!sel) {
+      const had = !!(clan.heirId || clan.heirBasis);
+      clan.heirId = null; clan.heirBasis = null;
+      if (had && !opts.quiet) this.log('No Heir Is Named', `${leader.name} of the ${clan.name} has no child, no close kin and no agreed successor. The question of who follows is left open to whoever can claim it.`, 'succession', true);
+      this.refreshTitles();
+      return null;
+    }
+    const prev = clan.heirId;
+    const changed = prev !== sel.agent.id || clan.heirBasis !== sel.label;
+    clan.heirId = sel.agent.id; clan.heirBasis = sel.label;
+    if (changed) clan.heirSince = this.time;
+    if (changed && !opts.quiet) {
+      const a = sel.agent;
+      const isChild = a.age < 16;
+      const firstNaming = !this.milestones.has('first_heir_named');
+      this.milestones.add('first_heir_named');
+      this.log('An Heir Is Named', `${leader.name} of the ${clan.name} declares ${a.name}${isChild ? `, a child of ${Math.floor(a.age)},` : ''} as ${sel.label} and heir to the chiefdom.${isChild ? ' A regent will guard the child’s claim.' : ''}`, 'succession', firstNaming || isChild);
+    }
+    this.refreshTitles();
+    return sel.agent;
+  }
+
+  declareCrownHeir(opts = {}) {
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    if (!king || king.dead) { this.kingHeirId = null; this.kingHeirBasis = null; this.refreshTitles(); return null; }
+    const sel = this.selectCrownHeirFor(king);
+    if (!sel.agent) {
+      this.kingHeirId = null; this.kingHeirBasis = null;
+      if (!opts.quiet) this.log('The Crown Has No Heir', `${king.name}, High King, has no child, no close kin and no agreed successor. The high crown would pass to whoever can seize it.`, 'succession', true);
+      this.refreshTitles();
+      return null;
+    }
+    const prev = this.kingHeirId;
+    const changed = prev !== sel.agent.id || this.kingHeirBasis !== sel.label;
+    this.kingHeirId = sel.agent.id; this.kingHeirBasis = sel.label;
+    if (changed) this.kingHeirSince = this.time;
+    if (changed && !opts.quiet) {
+      const a = sel.agent;
+      const isChild = a.age < 16;
+      const heirClan = this.clanMap[a.clan];
+      const crossClan = heirClan && a.clan !== king.clan ? ` of the ${heirClan.name}` : '';
+      this.log('The Crown’s Heir', `${king.name}, High King, names ${a.name}${crossClan}${isChild ? `, a child of ${Math.floor(a.age)},` : ''} as ${sel.label} and heir to the high crown.${isChild ? ' A regent will be named to rule until the child comes of age.' : ''}`, 'succession', true);
+    }
+    this.refreshTitles();
+    return sel.agent;
+  }
+
+  chooseRegent(clan, heir, excludeIds = []) {
+    if (!heir) return null;
+    const ex = new Set(excludeIds);
+    ex.add(heir.id);
+    let best = null, bestScore = -Infinity;
+    for (const a of this.agents) {
+      if (a.dead || a.age < 16 || ex.has(a.id)) continue;
+      const same = a.clan === heir.clan;
+      const isParent = (heir.parents || []).includes(a.id);
+      if (!same && !isParent) continue;
+      const score = (isParent ? 110 : 0) + (same ? 36 : 0) + a.dominance * 0.5 + a.genome.loyalty * 30 + a.discoveries.length * 5 + this.meritScore(a) * 0.35 + (a.age > 40 ? 10 : 0);
+      if (score > bestScore) { bestScore = score; best = a; }
+    }
+    return best;
+  }
+
+  installChief(clan, person, mode = 'inherit', opts = {}) {
+    if (!clan || !person || person.dead) return false;
+    const from = opts.from || null;
+    const silent = !!opts.silent;
+    clan.leaderId = person.id;
+    clan.crisis = null;
+    clan.heirId = null; clan.heirBasis = null; clan.regentId = null;
+    person.clan = clan.id;
+    if (clan.kingId && clan.kingId !== person.id) {
+      const oldKing = this.agent(clan.kingId);
+      if (!oldKing || oldKing.dead) clan.kingId = null;
+    }
+    if (person.age < 16) {
+      const regent = this.chooseRegent(clan, person, opts.excludeIds || []);
+      clan.regentId = regent ? regent.id : null;
+      if (!silent) {
+        if (regent) this.log('A Child-Chief and a Regent', `${person.name}, only ${Math.floor(person.age)} years old, inherits the chiefdom of the ${clan.name}${from ? ' after the death of ' + from.name : ''}. ${regent.name} is named Regent to rule in the child’s name until the age of sixteen.`, 'succession', true);
+        else this.log('A Child-Chief Without a Regent', `${person.name}, only ${Math.floor(person.age)} years old, inherits the chiefdom of the ${clan.name}, but no regent can be found. The elders must guide the child as best they can.`, 'succession', true);
+      }
+    } else if (!silent) {
+      if (mode === 'founder') {
+        if (!this.first(`chief_${clan.id}`, () => this.log('A Chief Rises', `${person.name} takes command of the ${clan.name}. The strongest arm and the fullest larder now speak for the band.`, 'politics', true))) {
+          this.log('A New Chief', `${person.name} takes command of the ${clan.name}, chosen by the strongest voices of the band.`, 'politics');
+        }
+      } else if (mode === 'usurp') {
+        this.log('Usurpation', `${person.name} seizes the chiefdom of the ${clan.name} from ${from ? from.name : 'the line of the old chief'}, ending the contested succession.${from && !from.dead ? ` ${from.name} is stripped of the heir’s circlet and must kneel — or leave.` : ''}`, 'crisis', true);
+      } else if (mode === 'confirm') {
+        this.log('The Succession Is Settled', `${person.name} prevails in the contested succession and is confirmed Chief of the ${clan.name}. The rival claimants lay down their claims.`, 'succession', true);
+      } else if (mode === 'crown') {
+        this.log('A New Chief', `${person.name} also takes up the chiefdom of the ${clan.name}.`, 'succession');
+      } else {
+        this.log('A Chief Inherits', `${person.name} inherits the chiefdom of the ${clan.name}${from ? ' from ' + from.name : ''}. The hearths are kindled in the new chief’s name.`, 'succession', true);
+      }
+    }
+    this.refreshTitles();
+    this.declareHeirFor(clan, { quiet: silent });
+    this.refreshTitles();
+    return true;
+  }
+
+  installCrown(person, mode = 'inherit', opts = {}) {
+    if (!person || person.dead) return false;
+    const from = opts.from || null;
+    const deadKing = opts.deadKing || null;
+    const silent = !!opts.silent;
+    this.kingId = person.id;
+    this.kingCrisis = null;
+    this.kingRegentId = null;
+    this.crownSince = this.time;
+    this.kingHeirId = null; this.kingHeirBasis = null;
+    for (const c of this.clans) {
+      if (c.id !== person.clan && c.kingId && c.kingId !== person.id) {
+        const old = this.agent(c.kingId);
+        if (!old || old.dead || c.id !== 'outlaw') c.kingId = null;
+      }
+    }
+    const pclan = this.clanMap[person.clan];
+    if (pclan) pclan.kingId = person.id;
+    if (!silent) {
+      if (mode === 'inherit') {
+        this.log('The Crown Passes', `${person.name} inherits the high crown from ${from ? from.name : 'the late High King'}. The clan chiefs are called to renew their oaths beneath the old stones.`, 'succession', true);
+      } else if (mode === 'confirm') {
+        this.log('The Crown Is Confirmed', `${person.name} prevails in the contested succession and is hailed High King of the valley. The rival claimants bend the knee.`, 'succession', true);
+      } else if (mode === 'usurp') {
+        this.log('The Throne Is Usurped', `${person.name} wrests the high crown from ${from ? from.name : 'the heir'}${deadKing ? ' after the death of ' + deadKing.name : ''}, ending the contested succession. The valleys hold their breath.`, 'crisis', true);
+      }
+    }
+    if (person.age < 16) {
+      const regent = this.chooseRegent(pclan, person, opts.excludeIds || []);
+      this.kingRegentId = regent ? regent.id : null;
+      if (!silent) {
+        if (regent) this.log('A Child-King and a Regent', `${person.name}, only ${Math.floor(person.age)} years old, wears the high crown. ${regent.name} is named Regent of the realm until the child comes of age.`, 'succession', true);
+        else this.log('A Child-King Without a Regent', `${person.name}, only ${Math.floor(person.age)} years old, inherits the high crown, but no regent can be found. The chiefs rule by council until the child comes of age.`, 'succession', true);
+      }
+    }
+    if (pclan && !pclan.crisis && pclan.id !== 'outlaw') {
+      const l = pclan.leaderId ? this.agent(pclan.leaderId) : null;
+      if (!l || l.dead) this.installChief(pclan, person, 'crown', { silent: true });
+    }
+    this.refreshTitles();
+    this.declareCrownHeir({ quiet: silent });
+    this.refreshTitles();
+    return true;
+  }
+
+  crownBidPower(a) {
+    const cl = this.clanMap[a.clan];
+    return this.meritScore(a) + (cl && cl.leaderId === a.id ? 28 : 0) + (cl ? cl.pop * 0.8 + cl.structures * 3 : 0) + (a.age >= 16 ? 10 : -10);
+  }
+
+  crisisSupport(a, ctx) {
+    const cl = this.clanMap[a.clan];
+    let s = a.dominance * 0.55 + a.kills * 9 + a.genome.muscle * 20 + a.genome.aggression * 16 + a.tributes * 0.5 + Math.min(a.inv.food, 20) * 0.7 + a.age * 0.8 + this.rand() * 14;
+    if (ctx.kind === 'chief') {
+      s += (a.id === ctx.heirId ? 26 : 0) + (a.age >= 16 ? 14 : -12) + (cl && cl.leaderId === a.id ? 8 : 0);
+    } else {
+      s += (a.id === ctx.heirId ? 32 : 0) + (a.age >= 16 ? 14 : -18) + (cl ? cl.pop * 1.1 + cl.structures * 4.5 : 0) + (cl && cl.leaderId === a.id ? 18 : 0) + a.discoveries.length * 4;
+    }
+    return s;
+  }
+
+  chiefSuccession(clan, dead, savedHeirId) {
+    const prevHeir = savedHeirId ? this.agent(savedHeirId) : null;
+    let candidate = prevHeir && !prevHeir.dead && prevHeir.clan === clan.id ? prevHeir : null;
+    let basis = clan.heirBasis || 'heir';
+    const declared = !!candidate;
+    if (!candidate) {
+      const sel = this.selectClanHeirFor(dead, clan.id);
+      if (sel) { candidate = sel.agent; basis = sel.label; }
+    }
+    clan.heirId = null; clan.heirBasis = null; clan.regentId = null; clan.crisis = null;
+    if (!candidate) {
+      clan.leaderId = null;
+      this.log('The Chiefdom Lies Empty', `${dead.name} of the ${clan.name} is dead with no heir of the blood and no chosen successor. The hearth cools while the elders argue.`, 'succession', true);
+      this.refreshTitles();
+      return;
+    }
+    const rivals = [];
+    for (const a of this.agents) {
+      if (a.dead || a.clan !== clan.id || a.id === candidate.id || a.age < 15) continue;
+      rivals.push(a);
+    }
+    rivals.sort((a, b) => this.meritScore(b) - this.meritScore(a));
+    const topRivals = rivals.slice(0, 2);
+    const child = candidate.age < 16;
+    let chance = 0;
+    if (topRivals.length) {
+      const rivalPower = this.meritScore(topRivals[0]);
+      const heirPower = this.meritScore(candidate);
+      if (child) chance = 0.78;
+      else chance = clamp(0.24 + (rivalPower > heirPower ? (rivalPower - heirPower) * 0.006 : 0) + topRivals[0].genome.aggression * 0.22 + (declared ? 0 : 0.12), 0, 0.82);
+    }
+    if (topRivals.length && this.rand() < chance) {
+      const claimants = [candidate, ...topRivals].map(a => ({ id: a.id, support: this.crisisSupport(a, { kind: 'chief', heirId: candidate.id, clanId: clan.id }) }));
+      const crisis = {
+        id: ++this.crisisSeq, kind: 'chief', clanId: clan.id, clanName: clan.name, title: clan.name,
+        heirId: candidate.id, heirBasis: basis, fromId: dead.id, fromName: dead.name,
+        claimants, startedAt: this.time, resolveAt: this.time + 15 + this.rand() * 10, nextDuelAt: this.time + 5 + this.rand() * 3,
+      };
+      clan.leaderId = null; clan.crisis = crisis; this.crises.push(crisis);
+      this.log('A Succession Crisis', `${dead.name} is dead, and the ${clan.name} cannot agree who should rule. ${candidate.name}${child ? `, a child of ${Math.floor(candidate.age)},` : ''} claims the chiefdom as ${basis}; ${topRivals.map(r => r.name).join(' and ')} rise to contest it. The band arms itself for a contest of wills.`, 'crisis', true);
+    } else {
+      clan.leaderId = null;
+      this.installChief(clan, candidate, 'inherit', { from: dead });
+    }
+    this.refreshTitles();
+  }
+
+  crownSuccession(dead, savedHeirId) {
+    const prevHeir = savedHeirId ? this.agent(savedHeirId) : null;
+    let candidate = prevHeir && !prevHeir.dead ? prevHeir : null;
+    let basis = this.kingHeirBasis || 'heir';
+    if (!candidate) {
+      const sel = this.selectCrownHeirFor(dead);
+      if (sel && sel.agent) { candidate = sel.agent; basis = sel.label; }
+    }
+    this.kingHeirId = null; this.kingHeirBasis = null; this.kingRegentId = null; this.kingId = null;
+    for (const c of this.clans) if (c.kingId === dead.id) c.kingId = null;
+    if (!candidate) {
+      this.log('The High Crown Lies Empty', `${dead.name}, High King, dies without an heir. No hand is yet strong enough to claim the high crown; the clans rule themselves until one rises.`, 'crisis', true);
+      this.refreshTitles();
+      return;
+    }
+    const uniq = new Map();
+    for (const c of this.clans) {
+      if (c.hidden || c.id === 'outlaw' || !c.leaderId) continue;
+      const a = this.agent(c.leaderId);
+      if (a && !a.dead && a.id !== candidate.id && a.age >= 15) uniq.set(a.id, a);
+    }
+    if (candidate.clan !== dead.clan) {
+      for (const a of this.agents) {
+        if (!a.dead && a.clan === dead.clan && a.id !== candidate.id && a.age >= 15) uniq.set(a.id, a);
+      }
+    }
+    const ranked = [...uniq.values()].sort((a, b) => this.crownBidPower(b) - this.crownBidPower(a));
+    const topRivals = ranked.slice(0, 2);
+    const child = candidate.age < 16;
+    let chance = 0;
+    if (topRivals.length) {
+      if (child) chance = 0.86;
+      else {
+        const rivalPower = this.crownBidPower(topRivals[0]);
+        const heirPower = this.crownBidPower(candidate);
+        chance = clamp(0.26 + (rivalPower > heirPower ? (rivalPower - heirPower) * 0.008 : 0) + topRivals[0].genome.aggression * 0.2, 0, 0.86);
+      }
+    }
+    if (topRivals.length && this.rand() < chance) {
+      const claimants = [candidate, ...topRivals].map(a => ({ id: a.id, support: this.crisisSupport(a, { kind: 'crown', heirId: candidate.id }) }));
+      const crisis = {
+        id: ++this.crisisSeq, kind: 'crown', clanId: null, clanName: 'the High Crown', title: 'the High Crown',
+        heirId: candidate.id, heirBasis: basis, fromId: dead.id, fromName: dead.name,
+        claimants, startedAt: this.time, resolveAt: this.time + 18 + this.rand() * 10, nextDuelAt: this.time + 5 + this.rand() * 3,
+      };
+      this.kingCrisis = crisis; this.crises.push(crisis);
+      this.log('The Crown Is Contested', `${dead.name}, High King, is dead. ${candidate.name}${child ? `, a child of ${Math.floor(candidate.age)},` : ''} is named heir as ${basis}, but ${topRivals.map(r => r.name + (this.clanMap[r.clan]?.leaderId === r.id ? ` of the ${this.clanMap[r.clan].name}` : '')).join(' and ')} dispute the high crown. The clans take sides; the succession hangs on the contest.`, 'crisis', true);
+    } else {
+      this.installCrown(candidate, 'inherit', { from: dead, deadKing: dead });
+    }
+    this.refreshTitles();
+  }
+
+  handleSuccessionOnDeath(dead) {
+    const clan = this.clanMap[dead.clan];
+    const savedChiefHeir = clan ? clan.heirId : null;
+    const savedCrownHeir = this.kingHeirId;
+    const wasKing = this.kingId === dead.id;
+    const wasChief = !!(clan && clan.leaderId === dead.id);
+    const wasRegent = (clan && clan.regentId === dead.id) || this.kingRegentId === dead.id;
+    const wasHeir = (clan && clan.heirId === dead.id) || this.kingHeirId === dead.id;
+    if (!wasKing && !wasChief) {
+      if (wasRegent || wasHeir) this.refreshTitles();
+      return;
+    }
+    dead.deadTitle = dead.title || dead.deadTitle || '';
+    if (wasKing) {
+      this.kingId = null;
+      this.kingRegentId = null;
+      for (const c of this.clans) if (c.kingId === dead.id) c.kingId = null;
+    }
+    if (wasChief) {
+      clan.leaderId = null;
+      clan.regentId = null;
+      this.chiefSuccession(clan, dead, savedChiefHeir);
+    }
+    if (wasKing) this.crownSuccession(dead, savedCrownHeir);
+    this.refreshTitles();
+  }
+
+  updateCrises(dt) {
+    dt = dt || 0;
+    const active = [];
+    if (this.kingCrisis) active.push(this.kingCrisis);
+    for (const c of this.clans) if (c.crisis) active.push(c.crisis);
+    for (const crisis of active) {
+      crisis.claimants = crisis.claimants.filter(cl => { const a = this.agent(cl.id); return a && !a.dead; });
+      if (crisis.claimants.length <= 1 || this.time >= crisis.resolveAt) { this.resolveCrisis(crisis); continue; }
+      if (this.time < crisis.nextDuelAt) continue;
+      crisis.nextDuelAt = this.time + 4.5 + this.rand() * 3.5;
+      for (const cl of crisis.claimants) {
+        const a = this.agent(cl.id);
+        if (!a) continue;
+        cl.support = clamp(cl.support + (a.dominance - 45) * 0.085 + (a.age >= 16 ? 0.9 : -0.8) + (this.rand() - 0.5) * 4.2 + Math.min(a.inv.food, 20) * 0.08 + (a.id === crisis.heirId ? -0.35 : 0.25), 0, 240);
+      }
+      if (this.rand() < 0.62) this.crisisDuel(crisis);
+    }
+    void dt;
+  }
+
+  crisisDuel(crisis) {
+    const sorted = crisis.claimants.slice().sort((a, b) => b.support - a.support);
+    if (sorted.length < 2) return;
+    const top = sorted[0];
+    const second = sorted[1];
+    let A = this.agent(top.id), B = this.agent(second.id);
+    if (!A || !B || A.dead || B.dead) return;
+    if (this.rand() < 0.5) { const tmp = A; A = B; B = tmp; }
+    const power = (a) => a.dominance * 0.55 + a.genome.muscle * 35 + a.genome.height * 12 + (a.weapon ? WEAPONS[a.weapon].bonus * 12 : 0) + a.armor * 10 + a.kills * 1.5 + this.rand() * 22;
+    const pa = power(A), pb = power(B);
+    const winner = pa >= pb ? A : B, loser = pa >= pb ? B : A;
+    const wc = crisis.claimants.find(c => c.id === winner.id);
+    const lc = crisis.claimants.find(c => c.id === loser.id);
+    if (!wc || !lc) return;
+    const title = crisis.kind === 'crown' ? 'A Duel for the Crown' : 'A Duel for the Succession';
+    loser.health -= 7 + this.rand() * 11; loser.scars += 1; loser.fear = Math.min(100, loser.fear + 18);
+    lc.support = clamp(lc.support - (7 + this.rand() * 7), 0, 240);
+    wc.support += 5 + this.rand() * 5;
+    winner.dominance = Math.min(100, winner.dominance + 2);
+    this.blood.push({ id: this.bloodId++, x: loser.x, z: loser.z, r: 0.28 + this.rand() * 0.25, alpha: 0.5, born: this.time });
+    if (this.blood.length > 95) this.blood.shift();
+    if (loser.health <= 0) {
+      this.log(title, `${winner.name} strikes down ${loser.name} in a duel over ${crisis.kind === 'crown' ? 'the high crown' : 'the ' + crisis.clanName + ' chiefdom'}. The claim of ${loser.name} dies with ${loser.sex === 'f' ? 'her' : 'him'}.`, 'crisis', false);
+      this.killAgent(loser, 'slain in the succession contest', winner);
+    } else {
+      this.log(title, `${winner.name} bests ${loser.name} before the assembled kin. ${loser.name} yields with a bloodied face; the claim is weakened but not abandoned.`, 'crisis', false);
+    }
+  }
+
+  resolveCrisis(crisis) {
+    if (crisis.kind === 'crown') {
+      if (this.kingCrisis === crisis) this.kingCrisis = null;
+    } else {
+      const cl = this.clanMap[crisis.clanId];
+      if (cl && cl.crisis === crisis) cl.crisis = null;
+    }
+    this.crises = this.crises.filter(c => c !== crisis);
+    const claimants = crisis.claimants.map(cl => ({ cl, a: this.agent(cl.id) })).filter(x => x.a && !x.a.dead);
+    if (!claimants.length) { this.refreshTitles(); return; }
+    let winner = claimants[0], best = -Infinity;
+    for (const x of claimants) {
+      const score = x.cl.support + (x.a.age >= 16 ? 4 : -3) + this.crownBidPower(x.a) * 0.12 + this.rand() * 8;
+      if (score > best) { best = score; winner = x; }
+    }
+    const win = winner.a;
+    const oldHeir = this.agent(crisis.heirId);
+    const wasHeir = win.id === crisis.heirId;
+    const ex = crisis.claimants.map(c => c.id).filter(id => id !== win.id);
+    if (crisis.kind === 'chief') {
+      const clan = this.clanMap[crisis.clanId];
+      this.installChief(clan, win, wasHeir ? 'confirm' : 'usurp', { from: oldHeir, excludeIds: ex });
+    } else {
+      this.installCrown(win, wasHeir ? 'confirm' : 'usurp', { from: oldHeir, deadKing: this.agent(crisis.fromId), excludeIds: ex });
+    }
+    this.refreshTitles();
+  }
+
+  ensureHeirs() {
+    let dirty = false;
+    for (const c of this.clans) {
+      if (c.id === 'outlaw' || c.crisis) continue;
+      const leader = c.leaderId ? this.agent(c.leaderId) : null;
+      if (!leader || leader.dead || leader.clan !== c.id) continue;
+      if (leader.age >= 16) {
+        if (c.regentId) {
+          const reg = this.agent(c.regentId);
+          c.regentId = null;
+          this.log('A Ruler Comes of Age', `${leader.name} reaches the age of sixteen and takes the chiefdom of the ${c.name} into ${leader.sex === 'f' ? 'her' : 'his'} own hands.${reg && !reg.dead ? ' The regency of ' + reg.name + ' ends.' : ''}`, 'succession', true);
+          dirty = true;
+        }
+      } else {
+        const reg = c.regentId ? this.agent(c.regentId) : null;
+        if (!reg || reg.dead || c.regentId === leader.id) {
+          const newReg = this.chooseRegent(c, leader);
+          c.regentId = newReg ? newReg.id : null;
+          if (newReg) {
+            this.log('A New Regent', `${newReg.name} takes up the regency of the ${c.name} for the child-chief ${leader.name}.`, 'succession', true);
+            dirty = true;
+          }
+        }
+      }
+      const heir = c.heirId ? this.agent(c.heirId) : null;
+      if (!heir || heir.dead || heir.clan !== c.id || heir.id === leader.id || heir.id === c.regentId) {
+        this.declareHeirFor(c, { quiet: false });
+        dirty = true;
+      }
+    }
+    if (this.kingId) {
+      const king = this.agent(this.kingId);
+      if (king && !king.dead) {
+        if (king.age >= 16) {
+          if (this.kingRegentId) {
+            const reg = this.agent(this.kingRegentId);
+            this.kingRegentId = null;
+            this.log('The High King Comes of Age', `${king.name} comes of age and takes the high crown into ${king.sex === 'f' ? 'her' : 'his'} own hands.${reg && !reg.dead ? ' The regency of ' + reg.name + ' ends.' : ''}`, 'succession', true);
+            dirty = true;
+          }
+        } else {
+          const reg = this.kingRegentId ? this.agent(this.kingRegentId) : null;
+          if (!reg || reg.dead || this.kingRegentId === king.id) {
+            const newReg = this.chooseRegent(this.clanMap[king.clan], king);
+            this.kingRegentId = newReg ? newReg.id : null;
+            if (newReg) {
+              this.log('A New Regent of the Realm', `${newReg.name} takes up the regency of the realm for the child High King ${king.name}.`, 'succession', true);
+              dirty = true;
+            }
+          }
+        }
+        const heir = this.kingHeirId ? this.agent(this.kingHeirId) : null;
+        if (!heir || heir.dead || heir.id === king.id || heir.clan === 'outlaw') {
+          this.declareCrownHeir({ quiet: false });
+          dirty = true;
+        }
+      }
+    } else if (!this.kingCrisis) {
+      if (this.kingHeirId || this.kingHeirBasis || this.kingRegentId) {
+        this.kingHeirId = null; this.kingHeirBasis = null; this.kingRegentId = null;
+        dirty = true;
+      }
+    }
+    if (dirty) this.refreshTitles();
   }
 
   assignChiefs(silent = true, onlyClan = null) {
     for (const c of this.clans) {
       if (c.id === 'outlaw' || (onlyClan && c.id !== onlyClan)) continue;
+      if (c.crisis) continue; // the chiefdom is being contested
+      const current = c.leaderId ? this.agent(c.leaderId) : null;
+      if (current && !current.dead && current.clan === c.id) continue; // inherited or established rulers keep their seat
+      if (c.leaderId) {
+        const old = this.agent(c.leaderId);
+        if (old && old.dead) old.deadTitle = old.deadTitle || old.title || '';
+      }
       let best = null, bestScore = -Infinity;
       for (const a of this.agents) {
         if (a.dead || a.clan !== c.id || a.age < 15) continue;
-        const score = a.dominance * 0.55 + a.kills * 17 + a.inv.food * 1.3 + a.genome.muscle * 22 + a.tributes * 0.8 + (this.clanOf(a)?.leaderId === a.id ? 12 : 0);
+        const score = this.meritScore(a) + (c.leaderId === a.id ? 10 : 0);
         if (score > bestScore) { bestScore = score; best = a; }
       }
-      if (best && c.leaderId !== best.id) {
-        const old = c.leaderId ? this.agent(c.leaderId) : null;
-        c.leaderId = best.id;
-        best.title = 'Chief';
-        if (old) old.title = '';
-        if (!silent) {
-          if (!this.first(`chief_${c.id}`, () => this.log('A Chief Rises', `${best.name} takes command of the ${c.name}. The strongest arm and the fullest larder now speak for the band.`, 'politics', true))) {
-            this.log('A New Chief', `${best.name} seizes the leadership of the ${c.name} from ${old ? old.name : 'the dead'}.`, 'politics');
-          }
-        }
-      } else if (!best && c.leaderId) {
+      if (best) {
+        c.leaderId = null; c.regentId = null; c.heirId = null; c.heirBasis = null;
+        this.installChief(c, best, 'founder', { silent });
+      } else if (c.leaderId) {
         c.leaderId = null;
       }
     }
-    if (!silent) this.checkKingTitles();
+    if (!silent) this.refreshTitles();
   }
 
   evaluateKingship() {
+    if (this.kingCrisis) return;
     if (this.kingId) {
       const k = this.agent(this.kingId);
-      if (!k || k.dead) { this.kingId = null; this.log('The Crown Lies Fallen', 'The High King is dead. The clans eye the empty seat.', 'politics'); }
-    } else {
-      // A chief of a strong clan, with a keepsake of legitimacy (a shrine or keep), may claim kingship.
-      const claimants = this.clans.filter(c => !c.hidden && c.id !== 'outlaw' && c.leaderId && c.pop > 0);
-      claimants.sort((a, b) => (b.pop + b.structures * 3 + (b.kingId ? 5 : 0)) - (a.pop + a.structures * 3));
-      for (const c of claimants) {
-        const l = this.agent(c.leaderId);
-        if (!l || l.dead || l.age < 16) continue;
-        const legit = this.structures.some(s => s.clan === c.id && s.built && (s.type === 'shrine' || s.type === 'keep'));
-        const power = l.dominance + c.structures * 7 + c.pop * 1.2 + (l.kills * 8);
-        if (legit && this.era >= 3 && power > 112) {
-          this.kingId = l.id;
-          c.kingId = l.id;
-          l.title = 'High King';
-          this.first('first_king', () => this.log('A King is Crowned', `${l.name} of the ${c.name} is hailed High King beneath the shrine stones. Other chiefs send tribute — or sharpen their knives.`, 'politics', true));
-          // vassalize weaker neighbours
-          for (const o of claimants) {
-            if (o.id === c.id) continue;
-            const ol = this.agent(o.leaderId);
-            if (!ol) continue;
-            if (o.pop + o.structures * 2 < c.pop + c.structures * 3) {
-              o.vassalOf = c.id; o.overlordId = c.id; c.vassalOf = null;
-              this.first(`vassal_${o.id}`, () => this.log('Banners Lowered', `The ${o.name} bend the knee to High King ${l.name}, promising tribute and warriors in exchange for peace.`, 'politics', true));
-            }
+      if (k && !k.dead) return;
+      this.kingId = null;
+      for (const c of this.clans) if (c.kingId === k?.id) c.kingId = null;
+    }
+    // A chief of a strong clan, with a keepsake of legitimacy (a shrine or keep), may claim kingship.
+    const claimants = this.clans.filter(c => !c.hidden && c.id !== 'outlaw' && c.leaderId && c.pop > 0 && !c.crisis);
+    claimants.sort((a, b) => (b.pop + b.structures * 3 + (b.kingId ? 5 : 0)) - (a.pop + a.structures * 3));
+    for (const c of claimants) {
+      const l = this.agent(c.leaderId);
+      if (!l || l.dead || l.age < 16) continue;
+      const legit = this.structures.some(s => s.clan === c.id && s.built && (s.type === 'shrine' || s.type === 'keep'));
+      const power = l.dominance + c.structures * 7 + c.pop * 1.2 + (l.kills * 8);
+      if (legit && this.era >= 3 && power > 112) {
+        const firstCrown = this.first('first_king', () => this.log('A King is Crowned', `${l.name} of the ${c.name} is hailed High King beneath the shrine stones. Other chiefs send tribute — or sharpen their knives.`, 'politics', true));
+        this.installCrown(l, 'founder', { from: null });
+        if (!firstCrown) this.log('A New High King', `${l.name} of the ${c.name} is raised to the high crown beneath the shrine stones.`, 'politics', true);
+        // vassalize weaker neighbours
+        for (const o of claimants) {
+          if (o.id === c.id) continue;
+          const ol = this.agent(o.leaderId);
+          if (!ol) continue;
+          if (o.pop + o.structures * 2 < c.pop + c.structures * 3) {
+            o.vassalOf = c.id; o.overlordId = c.id; c.vassalOf = null;
+            this.first(`vassal_${o.id}`, () => this.log('Banners Lowered', `The ${o.name} bend the knee to High King ${l.name}, promising tribute and warriors in exchange for peace.`, 'politics', true));
           }
-          break;
         }
+        break;
       }
     }
-    // Clans with a High King may inherit the title when a crowned chief dies (handled in killAgent/assignChiefs through kingId reset).
   }
 
-  checkKingTitles() {
-    for (const c of this.clans) {
-      for (const a of this.agents) {
-        if (a.dead) continue;
-        if (this.kingId === a.id) a.title = 'High King';
-        else if (c.leaderId === a.id) { if (a.title !== 'High King') a.title = 'Chief'; }
-        else if (a.title === 'Chief' || a.title === 'High King') a.title = a.clan === 'outlaw' ? 'Bandit' : '';
+  refreshTitles() {
+    const claimants = new Set();
+    if (this.kingCrisis) for (const c of this.kingCrisis.claimants) claimants.add(c.id);
+    for (const cl of this.clans) if (cl.crisis) for (const c of cl.crisis.claimants) claimants.add(c.id);
+    for (const a of this.agents) {
+      if (!a) continue;
+      const d = a.dignity || (a.dignity = {});
+      if (a.dead) {
+        d.highKing = d.chief = d.crownHeir = d.heir = d.regent = d.claimant = false;
+        continue;
       }
+      const clan = a.clan !== 'outlaw' ? this.clanMap[a.clan] : null;
+      d.highKing = this.kingId === a.id;
+      d.chief = !d.highKing && !!clan && clan.leaderId === a.id;
+      d.crownHeir = !d.highKing && this.kingHeirId === a.id;
+      d.heir = !d.highKing && !d.crownHeir && !!clan && clan.heirId === a.id;
+      d.regent = this.kingRegentId === a.id || (!!clan && clan.regentId === a.id);
+      d.claimant = claimants.has(a.id);
+      let t = '';
+      if (d.highKing) t = 'High King';
+      else if (d.chief) t = 'Chief';
+      else if (d.crownHeir) t = 'Crown Heir';
+      else if (d.regent) t = 'Regent';
+      else if (d.heir) t = 'Heir';
+      else if (d.claimant) t = 'Claimant';
+      else if (a.clan === 'outlaw') t = 'Bandit';
+      a.title = t;
     }
   }
+
+  checkKingTitles() { this.refreshTitles(); }
 
   autoFeuds() {
     // Resource pressure & faith differences slowly turn neighbours into enemies.

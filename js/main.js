@@ -32,6 +32,8 @@ function start() {
     speed: 1, selected: null, followId: null, tab: 'mind', placeMode: null,
     lastEventId: 0, chronicleInit: false, toastTimer: 0, hintTimer: 0, uiAt: 0, brainAt: 0, inspectorAt: 0,
     notice: '',
+    treeFocusId: null, treeData: null, treeView: null, treeRects: [], treeWorld: { w: 0, h: 0 }, treeAgentId: null,
+    treePointers: new Map(), treeGestureMoved: false, treePinchStart: 0, treePinchZoom: 1, treePinchMid: null,
   };
   try {
     renderer = new AshenRenderer(canvas, sim, {
@@ -74,8 +76,10 @@ function start() {
     realmPanel: $('realmPanel'), inspector: $('inspector'), inspClose: $('inspClose'), inspTitle: $('inspTitle'), inspName: $('inspName'),
     inspSub: $('inspSub'), inspDot: $('inspDot'), tabs: $('inspTabs'), brainCanvas: $('brainCanvas'), brainAction: $('brainAction'),
     brainReward: $('brainReward'), drivesGrid: $('drivesGrid'), vitalsBars: $('vitalsBars'), genomeBars: $('genomeBars'), gearList: $('gearList'),
-    lineageBody: $('lineageBody'), locateBtn: $('locateBtn'), followBtn: $('followBtn'), placeBody: $('placeBody'), placeDesc: $('placeDesc'),
+    locateBtn: $('locateBtn'), followBtn: $('followBtn'), placeBody: $('placeBody'), placeDesc: $('placeDesc'),
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
+    crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
+    treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
   };
   const hintOriginal = el.hint.innerHTML;
   const panels = { realm: el.realmPanel, chronicle: el.chroniclePanel };
@@ -206,6 +210,8 @@ function start() {
   function selectAgent(a) {
     makeRoomForInspector();
     state.selected = { type: 'agent', id: a.id }; state.followId = null; state.tab = 'mind';
+    state.treeFocusId = a.id; state.treeView = null; state.treeData = null; state.treeAgentId = a.id;
+    state.treePointers.clear();
     renderer.setFollow(null);
     renderer.setSelected({ type: 'agent', id: a.id });
     el.inspector.hidden = false;
@@ -224,6 +230,7 @@ function start() {
     state.selected = { type: 'monolith', id: m.id }; state.followId = null;
     renderer.setSelected({ type: 'monolith', id: m.id });
     el.inspector.hidden = false;
+    el.inspector.classList.remove('royal');
     el.tabs.hidden = true;
     document.querySelectorAll('.insp-panel').forEach(p => { p.hidden = true; });
     el.placeBody.hidden = false;
@@ -251,6 +258,7 @@ function start() {
   function updatePlaceInspector(s) {
     const meta = STRUCTURES[s.type];
     const clan = sim.clanMap[s.clan] || { name: 'Clanless', tint: '#888' };
+    el.inspector.classList.remove('royal');
     el.tabs.hidden = true;
     document.querySelectorAll('.insp-panel').forEach(p => { p.hidden = true; });
     el.placeBody.hidden = false;
@@ -271,12 +279,34 @@ function start() {
     el.placeLocate.onclick = () => { renderer.focusOn(s.x, s.z, 1.9); };
   }
 
+  function royalRoles(a) {
+    if (!a || a.dead) return [];
+    const d = a.dignity || {};
+    const out = [];
+    if (d.highKing) out.push('High King');
+    else if (d.crownHeir) out.push('Crown Heir');
+    if (d.chief && !d.highKing) out.push('Chief');
+    if (d.regent) out.push('Regent');
+    if (d.heir && !d.crownHeir) out.push('Heir');
+    if (d.claimant) out.push('Claimant');
+    if (a.clan === 'outlaw' && !out.length) out.push('Outlaw');
+    return out;
+  }
+  function royalLabel(a) {
+    if (!a) return '';
+    if (a.dead) return a.deadTitle ? 'Late ' + a.deadTitle : 'Deceased';
+    return royalRoles(a).join(' · ');
+  }
   function roleText(a) {
-    const clan = sim.clanMap[a.clan];
     if (a.dead) return 'DECEASED';
-    if (a.title === 'High King') return 'HIGH KING';
-    if (a.title === 'Chief') return 'CHIEFTAIN';
-    if (a.title === 'Bandit') return 'OUTLAW';
+    const d = a.dignity || {};
+    if (d.highKing) return 'HIGH KING';
+    if (d.crownHeir) return d.chief ? 'CROWN HEIR · CHIEF' : 'CROWN HEIR';
+    if (d.chief) return 'CHIEFTAIN';
+    if (d.regent) return 'REGENT';
+    if (d.heir) return 'HEIR';
+    if (d.claimant) return 'CLAIMANT';
+    if (a.clan === 'outlaw') return 'OUTLAW';
     if (a.age < 16) return 'CHILD';
     const parts = [];
     if (a.weapon) parts.push(WEAPONS[a.weapon].name + ' Bearer');
@@ -313,9 +343,12 @@ function start() {
     state.inspectorAt = performance.now();
     el.inspTitle.textContent = `${roleText(a)} · ${a.dead ? 'AGE ' + Math.floor(a.age) : 'AGE ' + Math.floor(a.age)}`;
     el.inspName.textContent = a.name;
-    el.inspDot.style.background = a.title === 'High King' ? '#ecd08d' : clan.tint; el.inspDot.style.color = a.title === 'High King' ? '#ecd08d' : clan.tint;
+    const dg = a.dignity || {};
+    const royalAccent = a.dead ? null : (dg.highKing || dg.crownHeir) ? '#ecd08d' : (dg.chief || dg.heir) ? '#d8b36c' : dg.regent ? '#9ed8e4' : (dg.claimant ? '#ff8873' : null);
+    el.inspDot.style.background = royalAccent || clan.tint; el.inspDot.style.color = royalAccent || clan.tint;
+    el.inspector.classList.toggle('royal', !a.dead && !!(dg.highKing || dg.chief || dg.crownHeir));
     const sexWord = a.sex === 'f' ? 'Woman' : 'Man';
-    const status = a.dead ? `Dead — ${a.deathCause}` : a.infection > 0 ? 'Fevered' : a.title || (a.age < 16 ? 'Child' : 'Clanfolk');
+    const status = a.dead ? `Dead — ${a.deathCause}` : a.infection > 0 ? 'Fevered' : (royalLabel(a) || (a.age < 16 ? 'Child' : 'Clanfolk'));
     el.inspSub.textContent = `${clan.name} · ${sexWord} · ${status} · ${a.weapon ? WEAPONS[a.weapon].name : 'bare hands'}`;
     // --- Mind tab
     if (state.tab === 'mind') {
@@ -353,24 +386,7 @@ function start() {
         <strong>${inv.iron.toFixed(1)}</strong> iron · <strong>${inv.clay.toFixed(1)}</strong> clay · <strong>${inv.hide.toFixed(1)}</strong> hide
         <span class="tagline">${a.dead ? 'Died of ' + esc(a.deathCause) + ' · ' : ''}Generation ${a.generation}${a.isFounder ? ' · First Waking' : ''}</span>`;
     } else if (state.tab === 'lineage') {
-      const parents = a.parents.map(id => sim.agent(id)).filter(Boolean);
-      const kids = a.children.map(id => sim.agent(id)).filter(Boolean);
-      const clan = clanOfA(a);
-      const leader = clan.leaderId ? sim.agent(clan.leaderId) : null;
-      const anc = [];
-      let cur = a;
-      for (let depth = 0; depth < 4; depth++) {
-        const p = cur.parents && cur.parents[0] ? sim.agent(cur.parents[0]) : null;
-        if (!p) break;
-        anc.push(p.name); cur = p;
-      }
-      const disc = a.discoveries.length ? a.discoveries.map(d => TECHS[d.id]?.name || d.id).join(', ') : 'nothing yet';
-      el.lineageBody.innerHTML = `
-        <div class="lineage-block"><span>Bloodline</span><p>${parents.length ? parents.map(p => `<em>${esc(p.name)}</em>${p.dead ? ' (dead)' : ''}`).join(' &amp; ') : '<em>One of the first waking souls</em> — no parents are remembered.'}</p></div>
-        <div class="lineage-block"><span>Children</span><p>${kids.length ? kids.map(k => `${esc(k.name)} (${k.dead ? 'dead' : 'age ' + Math.floor(k.age)})`).join(' · ') : 'No children yet.'}</p></div>
-        <div class="lineage-block"><span>Ancestors</span><p>${anc.length ? anc.map(esc).join(' ← ') : 'The line begins here.'}</p></div>
-        <div class="lineage-block"><span>Standing</span><p>${esc(clan.name)} · Generation <em>${a.generation}</em> · Age <em>${Math.floor(a.age)}</em> / ${Math.floor(a.lifespan)}${a.title ? ' · <em>' + esc(a.title) + '</em>' : ''}${leader && leader.id === a.id ? ' (leader)' : leader ? ` · under ${esc(leader.name)}` : ''}</p></div>
-        <div class="lineage-block"><span>Discoveries</span><p>${esc(disc)}</p></div>`;
+      syncFamilyView(a);
     }
     const follow = state.followId === a.id;
     el.followBtn.classList.toggle('active', follow);
@@ -384,6 +400,637 @@ function start() {
   }
 
   // ---------------------------------------------------------------------------
+  // Dynasty family-tree viewer
+  // ---------------------------------------------------------------------------
+  const TREE_SKIN = [[214, 164, 127], [192, 138, 99], [158, 111, 79], [224, 184, 150], [127, 90, 65], [242, 203, 164]];
+  const TREE_HAIR = ['#2b211a', '#4a3020', '#191513', '#6f4526', '#b1814a', '#d3b380', '#7b7b7e', '#e5ddd0'];
+  const TREE_TRAITS = [
+    ['muscle', 'Muscle'], ['diseaseResist', 'Disease resistance'], ['height', 'Height'], ['longevity', 'Longevity'],
+    ['aggression', 'Aggression'], ['curiosity', 'Curiosity'], ['coldResist', 'Cold resistance'],
+  ];
+  let familyBound = false;
+
+  function hexRGB(hex) {
+    let h = String(hex || '#8c8172').replace('#', '');
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    const n = parseInt(h, 16) || 0x8c8172;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function rgbStr(c, mul = 1, alpha = 1) {
+    const r = Math.max(0, Math.min(255, Math.round(c[0] * mul)));
+    const g = Math.max(0, Math.min(255, Math.round(c[1] * mul)));
+    const b = Math.max(0, Math.min(255, Math.round(c[2] * mul)));
+    return alpha < 1 ? `rgba(${r},${g},${b},${alpha})` : `rgb(${r},${g},${b})`;
+  }
+  function mixHex(hex, target, t) {
+    const a = hexRGB(hex), b = hexRGB(target);
+    return `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)},${Math.round(a[1] + (b[1] - a[1]) * t)},${Math.round(a[2] + (b[2] - a[2]) * t)})`;
+  }
+  function treeRoundRect(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+  function relationForGen(gen, sex) {
+    const m = sex === 'm';
+    if (gen === 0) return 'This life';
+    if (gen > 0) {
+      if (gen === 1) return m ? 'Son' : 'Daughter';
+      if (gen === 2) return m ? 'Grandson' : 'Granddaughter';
+      return m ? 'Great-grandson' : 'Great-granddaughter';
+    }
+    const k = -gen;
+    if (k === 1) return m ? 'Father' : 'Mother';
+    if (k === 2) return m ? 'Grandfather' : 'Grandmother';
+    return m ? 'Great-grandfather' : 'Great-grandmother';
+  }
+
+  function buildDynastyTree(focusId) {
+    const focus = sim.agent(focusId);
+    if (!focus) return null;
+    const nodes = new Map();
+    nodes.set(focus.id, { a: focus, gen: 0 });
+    // descendants (up to four generations)
+    let frontier = [{ a: focus, depth: 0 }];
+    while (frontier.length) {
+      const next = [];
+      for (const f of frontier) {
+        if (f.depth >= 4) continue;
+        for (const cid of f.a.children || []) {
+          const c = sim.agent(cid);
+          if (!c) continue;
+          if (!nodes.has(c.id)) {
+            nodes.set(c.id, { a: c, gen: f.depth + 1 });
+            next.push({ a: c, depth: f.depth + 1 });
+          }
+        }
+      }
+      frontier = next;
+    }
+    // ancestors (up to four generations)
+    frontier = [{ a: focus, depth: 0 }];
+    while (frontier.length) {
+      const next = [];
+      for (const f of frontier) {
+        if (f.depth >= 4) continue;
+        for (const pid of f.a.parents || []) {
+          const p = sim.agent(pid);
+          if (!p) continue;
+          if (!nodes.has(p.id)) {
+            nodes.set(p.id, { a: p, gen: -(f.depth + 1) });
+            next.push({ a: p, depth: f.depth + 1 });
+          }
+        }
+      }
+      frontier = next;
+    }
+    const nodeList = [...nodes.values()];
+    const edges = [];
+    const seen = new Set();
+    for (const node of nodeList) {
+      for (const pid of node.a.parents || []) {
+        if (!nodes.has(pid)) continue;
+        const key = pid + '>' + node.a.id;
+        if (!seen.has(key)) { seen.add(key); edges.push({ from: pid, to: node.a.id }); }
+      }
+    }
+    for (const node of nodeList) node.relation = node.a.id === focus.id ? 'This life' : relationForGen(node.gen, node.a.sex);
+    return { focusId: focus.id, focus, nodes: nodeList, edges, nodeMap: nodes };
+  }
+
+  function layoutDynastyTree(data, width, height) {
+    const rows = new Map();
+    for (const n of data.nodes) {
+      if (!rows.has(n.gen)) rows.set(n.gen, []);
+      rows.get(n.gen).push(n);
+    }
+    const gens = [...rows.keys()].sort((a, b) => a - b);
+    const indexOf = new Map();
+    for (const gen of gens) {
+      const row = rows.get(gen);
+      row.sort((a, b) => a.a.id - b.a.id);
+      row.forEach((n, i) => indexOf.set(n.a.id, i));
+    }
+    const adj = new Map();
+    data.nodes.forEach(n => adj.set(n.a.id, []));
+    for (const e of data.edges) { adj.get(e.from).push(e.to); adj.get(e.to).push(e.from); }
+    for (let iter = 0; iter < 6; iter++) {
+      const order = iter % 2 === 0 ? gens : gens.slice().reverse();
+      for (const gen of order) {
+        if (gen === 0) continue;
+        const row = rows.get(gen);
+        const bary = new Map();
+        row.forEach((n, i) => {
+          const neigh = adj.get(n.a.id).map(id => data.nodeMap.get(id)).filter(m => m && m.gen !== gen && indexOf.has(m.a.id));
+          bary.set(n.a.id, neigh.length ? neigh.reduce((s, m) => s + indexOf.get(m.a.id), 0) / neigh.length : i);
+        });
+        row.sort((x, y) => (bary.get(x.a.id) - bary.get(y.a.id)) || (x.a.id - y.a.id));
+        row.forEach((n, i) => indexOf.set(n.a.id, i));
+      }
+    }
+    const CARD_W = 98, CARD_H = 116, H_GAP = 116, V_GAP = 146;
+    for (const gen of gens) {
+      const row = rows.get(gen);
+      row.forEach((n, i) => { n.x = (i - (row.length - 1) / 2) * H_GAP; n.y = gen * V_GAP; });
+    }
+    // pull each row toward the barycenter of its connections, then restore gaps
+    for (let iter = 0; iter < 40; iter++) {
+      for (const gen of gens) {
+        if (gen === 0) continue;
+        const row = rows.get(gen);
+        if (!row || !row.length) continue;
+        const desired = new Map();
+        for (const n of row) {
+          const neigh = adj.get(n.a.id).map(id => data.nodeMap.get(id)).filter(m => m && m.gen !== gen);
+          desired.set(n.a.id, neigh.length ? n.x + (neigh.reduce((s, m) => s + m.x, 0) / neigh.length - n.x) * 0.42 : n.x);
+        }
+        for (const n of row) n.x = desired.get(n.a.id);
+        row.sort((a, b) => a.x - b.x);
+        for (let i = 1; i < row.length; i++) if (row[i].x < row[i - 1].x + H_GAP) row[i].x = row[i - 1].x + H_GAP;
+        const avg = row.reduce((s, n) => s + n.x, 0) / row.length;
+        for (const n of row) n.x -= avg;
+      }
+    }
+    for (const n of rows.get(0) || []) n.x = 0;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const n of data.nodes) {
+      minX = Math.min(minX, n.x - CARD_W / 2); maxX = Math.max(maxX, n.x + CARD_W / 2);
+      minY = Math.min(minY, n.y - CARD_H / 2); maxY = Math.max(maxY, n.y + CARD_H / 2);
+    }
+    data.bounds = { w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY), cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, CARD_W, CARD_H };
+    data.rows = rows;
+    state.treeFit = { w: data.bounds.w, h: data.bounds.h, cx: data.bounds.cx, cy: data.bounds.cy, pad: 34, cardW: CARD_W, cardH: CARD_H };
+    void width; void height;
+  }
+
+  function fitTreeView(cw, ch) {
+    const f = state.treeFit;
+    if (!f) { state.treeView = { scale: 1, tx: cw / 2, ty: ch / 2 }; return; }
+    const s = Math.min(1.22, Math.max(0.4, Math.min((cw - f.pad * 2) / f.w, (ch - f.pad * 2) / f.h)));
+    state.treeView = { scale: s, tx: cw / 2 - f.cx * s, ty: ch / 2 - f.cy * s };
+  }
+
+  function rebuildFamilyTree(keepView = false) {
+    const focus = state.treeFocusId ? sim.agent(state.treeFocusId) : null;
+    if (!focus) { state.treeData = null; return; }
+    const data = buildDynastyTree(focus.id);
+    if (!data) { state.treeData = null; return; }
+    const cv = el.familyCanvas;
+    const cw = cv.clientWidth || 330, ch = cv.clientHeight || 280;
+    layoutDynastyTree(data, cw, ch);
+    state.treeData = data;
+    state.treeFocusId = focus.id;
+    if (!keepView || !state.treeView || state.treeDims?.w !== cw || state.treeDims?.h !== ch) {
+      state.treeView = null;
+      fitTreeView(cw, ch);
+    }
+    state.treeDims = { w: cw, h: ch };
+    drawFamilyCanvas();
+  }
+
+  function syncFamilyView(selectedAgent) {
+    const changed = state.treeAgentId !== selectedAgent.id;
+    if (changed) {
+      state.treeAgentId = selectedAgent.id;
+      state.treeFocusId = selectedAgent.id;
+      state.treeView = null;
+      state.treeData = null;
+    }
+    if (!state.treeFocusId || !sim.agent(state.treeFocusId)) state.treeFocusId = selectedAgent.id;
+    rebuildFamilyTree(!!state.treeView);
+    updateTreeControls(selectedAgent);
+    renderTraitInheritance(sim.agent(state.treeFocusId) || selectedAgent);
+  }
+
+  function focusTreeOn(id) {
+    const a = sim.agent(id);
+    if (!a) return;
+    state.treeFocusId = id;
+    state.treeView = null;
+    state.treeData = null;
+    rebuildFamilyTree(false);
+    const sel = state.selected && state.selected.type === 'agent' ? sim.agent(state.selected.id) : null;
+    updateTreeControls(sel || a);
+    renderTraitInheritance(a);
+  }
+
+  function updateTreeControls(selectedAgent) {
+    const focus = state.treeFocusId ? sim.agent(state.treeFocusId) : null;
+    if (!focus) return;
+    const backToSel = selectedAgent && selectedAgent.id !== focus.id;
+    el.treeBack.hidden = !backToSel;
+    if (backToSel) {
+      el.treeBack.textContent = 'Back to ' + selectedAgent.name.split(' ')[0];
+      el.treeBack.onclick = () => focusTreeOn(selectedAgent.id);
+    }
+    const tag = royalLabel(focus);
+    el.treeCrumb.textContent = selectedAgent && selectedAgent.id === focus.id
+      ? `Line of ${focus.name}${tag ? ' · ' + tag : ''}`
+      : `${focus.name}${tag ? ' · ' + tag : ''}`;
+  }
+
+  function drawTreeBust(ctx, cx, bottomY, a, dead, dg, scale = 1) {
+    const skin = TREE_SKIN[a.id % TREE_SKIN.length];
+    const hair = TREE_HAIR[(a.id * 3 + 1) % TREE_HAIR.length];
+    const clan = clanOfA(a);
+    const child = a.age < 16;
+    const bs = scale * (child ? 0.86 : 1);
+    ctx.save();
+    ctx.translate(cx, bottomY);
+    ctx.scale(bs, bs);
+    const cloth = dead ? '#4b4f55' : clan.tint;
+    const clothDark = dead ? '#2d3137' : (clan.dark || '#24202c');
+    // shoulders
+    ctx.fillStyle = clothDark;
+    ctx.beginPath(); ctx.moveTo(-30, 0); ctx.quadraticCurveTo(-27, -26, -14, -30); ctx.lineTo(14, -30); ctx.quadraticCurveTo(27, -26, 30, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = cloth;
+    ctx.beginPath(); ctx.moveTo(-22, 0); ctx.quadraticCurveTo(-18, -22, -9, -27); ctx.lineTo(9, -27); ctx.quadraticCurveTo(18, -22, 22, 0); ctx.closePath(); ctx.fill();
+    // neck
+    ctx.fillStyle = rgbStr(skin, dead ? 0.62 : 0.84);
+    ctx.fillRect(-5, -42, 10, 14);
+    // royal mantle
+    if (!dead && (dg.highKing || dg.chief || dg.crownHeir || dg.heir || dg.regent || dg.claimant)) {
+      let c1 = '#6a202b', c2 = '#c6a35a';
+      if (dg.claimant) { c1 = '#5a1e1e'; c2 = '#e07363'; }
+      else if (dg.regent) { c1 = '#1f4f5f'; c2 = '#a5dbe6'; }
+      else if (dg.crownHeir || dg.heir) { c1 = '#6b5a34'; c2 = '#e9d6a4'; }
+      else if (dg.chief) { c1 = clan.tint; c2 = '#e4c780'; }
+      ctx.fillStyle = c1;
+      ctx.beginPath(); ctx.moveTo(-29, 0); ctx.quadraticCurveTo(-28, -20, -16, -32); ctx.lineTo(-8, -36); ctx.lineTo(-6, 0); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(29, 0); ctx.quadraticCurveTo(28, -20, 16, -32); ctx.lineTo(8, -36); ctx.lineTo(6, 0); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = c2; ctx.lineWidth = 1.1; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-27, -2); ctx.quadraticCurveTo(-25, -19, -15, -30); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(27, -2); ctx.quadraticCurveTo(25, -19, 15, -30); ctx.stroke();
+    }
+    // head
+    const headY = -62;
+    ctx.fillStyle = dead ? 'rgb(150,142,130)' : rgbStr(skin, 1);
+    ctx.beginPath(); ctx.ellipse(0, headY, 16, 19, 0, 0, Math.PI * 2); ctx.fill();
+    // hair
+    const hat = a.sex === 'f' ? (a.id % 3 === 0 ? 'long' : a.id % 2 === 0 ? 'bun' : 'short') : (a.id % 3 === 0 ? 'short' : a.id % 2 === 0 ? 'shaved' : 'short');
+    ctx.fillStyle = dead ? '#62605d' : hair;
+    if (hat === 'long') {
+      ctx.beginPath(); ctx.ellipse(0, headY + 2, 18.5, 22, 0, Math.PI * 0.86, Math.PI * 2.14);
+      ctx.lineTo(18, headY + 25); ctx.lineTo(10, headY + 8); ctx.lineTo(-10, headY + 8); ctx.lineTo(-18, headY + 25); ctx.closePath(); ctx.fill();
+    } else if (hat === 'bun') {
+      ctx.beginPath(); ctx.arc(0, headY - 1, 17.2, Math.PI * 0.95, Math.PI * 2.05); ctx.lineTo(15, headY - 8); ctx.lineTo(-15, headY - 8); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.arc(0, headY - 22, 6, 0, 6.3); ctx.fill();
+    } else if (hat === 'shaved') {
+      ctx.beginPath(); ctx.ellipse(0, headY - 8, 15, 8, 0, Math.PI, 0); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.arc(0, headY - 1.5, 16.7, Math.PI * 0.93, Math.PI * 2.07); ctx.quadraticCurveTo(10, headY - 13, 16, headY - 2); ctx.closePath(); ctx.fill();
+    }
+    // face
+    if (!dead) {
+      ctx.fillStyle = '#2e241e';
+      ctx.beginPath(); ctx.arc(-5.8, headY - 0.5, 1.45, 0, 6.3); ctx.fill();
+      ctx.beginPath(); ctx.arc(5.8, headY - 0.5, 1.45, 0, 6.3); ctx.fill();
+      ctx.strokeStyle = 'rgba(75,50,36,0.75)'; ctx.lineWidth = 1.1; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-8.2, headY - 4.2); ctx.lineTo(-3.8, headY - 5); ctx.moveTo(8.2, headY - 4.2); ctx.lineTo(3.8, headY - 5); ctx.stroke();
+      ctx.strokeStyle = 'rgba(118,62,48,0.72)'; ctx.lineWidth = 0.95;
+      ctx.beginPath(); ctx.moveTo(-3.5, headY + 8.5); ctx.quadraticCurveTo(0, headY + 10.5, 3.5, headY + 8.5); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,230,210,0.16)';
+      ctx.beginPath(); ctx.ellipse(-8, headY + 4, 3, 4.7, -0.3, 0, 6.3); ctx.fill();
+    } else {
+      ctx.strokeStyle = 'rgba(40,40,45,0.72)'; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-8, headY); ctx.lineTo(-3.5, headY + 0.6); ctx.moveTo(8, headY); ctx.lineTo(3.5, headY + 0.6); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-3.5, headY + 8.5); ctx.lineTo(3.5, headY + 8.5); ctx.stroke();
+    }
+    if (a.scars > 0 && !dead) {
+      ctx.strokeStyle = 'rgba(155,76,64,0.8)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(6, headY - 7); ctx.lineTo(11, headY + 2); ctx.stroke();
+    }
+    // crowns, circlets and claiming flames
+    if (!dead) {
+      if (dg.highKing) {
+        ctx.fillStyle = '#e3b85a'; ctx.strokeStyle = '#8a6a2d'; ctx.lineWidth = 0.8;
+        ctx.beginPath(); ctx.moveTo(-15, headY - 13); ctx.lineTo(-17, headY - 28); ctx.lineTo(-8.5, headY - 21); ctx.lineTo(0, headY - 31); ctx.lineTo(8.5, headY - 21); ctx.lineTo(17, headY - 28); ctx.lineTo(15, headY - 13); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#b53b43'; ctx.beginPath(); ctx.arc(0, headY - 17.5, 1.7, 0, 6.3); ctx.fill();
+        ctx.fillStyle = '#6cd3d0'; ctx.beginPath(); ctx.arc(-8.5, headY - 18, 1.2, 0, 6.3); ctx.fill(); ctx.beginPath(); ctx.arc(8.5, headY - 18, 1.2, 0, 6.3); ctx.fill();
+      } else if (dg.chief) {
+        ctx.strokeStyle = '#d2a759'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.ellipse(0, headY - 8.5, 14.8, 4.2, 0, 0, 6.3); ctx.stroke();
+        ctx.fillStyle = '#e9c675'; ctx.beginPath(); ctx.moveTo(0, headY - 16); ctx.lineTo(4.2, headY - 9.5); ctx.lineTo(0, headY - 5.5); ctx.lineTo(-4.2, headY - 9.5); ctx.closePath(); ctx.fill();
+      } else if (dg.crownHeir || dg.heir) {
+        ctx.strokeStyle = dg.crownHeir ? '#eddba7' : '#bfae8c'; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.ellipse(0, headY - 8.2, 13.8, 4, 0, 0, 6.3); ctx.stroke();
+        if (dg.crownHeir) { ctx.fillStyle = '#f2d78f'; ctx.beginPath(); ctx.arc(0, headY - 11.5, 2.2, 0, 6.3); ctx.fill(); }
+      } else if (dg.regent) {
+        ctx.strokeStyle = '#98d2e0'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.ellipse(0, headY - 8.5, 14.2, 4.1, 0, 0, 6.3); ctx.stroke();
+        ctx.fillStyle = '#bde6ee'; ctx.beginPath(); ctx.moveTo(0, headY - 17); ctx.lineTo(3.8, headY - 11); ctx.lineTo(0, headY - 5.5); ctx.lineTo(-3.8, headY - 11); ctx.closePath(); ctx.fill();
+      } else if (dg.claimant) {
+        ctx.strokeStyle = '#ff8b75'; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.ellipse(0, headY - 8.3, 14, 4, 0, 0, 6.3); ctx.stroke();
+        ctx.fillStyle = '#ff6a55'; ctx.beginPath(); ctx.moveTo(-6, headY - 10); ctx.lineTo(-2, headY - 20); ctx.lineTo(1, headY - 11); ctx.lineTo(4, headY - 22); ctx.lineTo(8, headY - 10); ctx.closePath(); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawFamilyCanvas() {
+    const cv = el.familyCanvas;
+    if (!cv) return;
+    const rect = cv.getBoundingClientRect();
+    const cw = cv.clientWidth || rect.width || 0, ch = cv.clientHeight || rect.height || 0;
+    if (cw < 30 || ch < 30) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (cv.width !== Math.round(cw * dpr) || cv.height !== Math.round(ch * dpr)) {
+      cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+    }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    const data = state.treeData;
+    state.treeRects = [];
+    if (!data) return;
+    if (!state.treeView) fitTreeView(cw, ch);
+    const view = state.treeView;
+    // faint star-dust on the field
+    ctx.save();
+    ctx.fillStyle = 'rgba(218,203,168,0.12)';
+    for (let i = 0; i < 46; i++) {
+      ctx.beginPath(); ctx.arc((i * 53.7 + 17) % cw, (i * 29.3 + 11) % ch, 0.7, 0, 6.3); ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(view.tx, view.ty);
+    ctx.scale(view.scale, view.scale);
+    const CARD_W = state.treeFit?.cardW || 98, CARD_H = state.treeFit?.cardH || 116;
+    const byId = data.nodeMap;
+    // lineage threads
+    for (const e of data.edges) {
+      const p = byId.get(e.from), c = byId.get(e.to);
+      if (!p || !c) continue;
+      const x1 = p.x, y1 = p.y + CARD_H / 2;
+      const x2 = c.x, y2 = c.y - CARD_H / 2;
+      const deadEdge = p.a.dead || c.a.dead;
+      const crisisEdge = (p.a.dignity?.claimant) || (c.a.dignity?.claimant);
+      ctx.strokeStyle = crisisEdge ? 'rgba(255,116,96,0.26)' : deadEdge ? 'rgba(160,150,132,0.14)' : 'rgba(226,190,120,0.2)';
+      ctx.lineWidth = 4.2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.bezierCurveTo(x1, y1 + (y2 - y1) * 0.42, x2, y2 - (y2 - y1) * 0.42, x2, y2); ctx.stroke();
+      ctx.strokeStyle = crisisEdge ? 'rgba(255,136,118,0.8)' : deadEdge ? 'rgba(175,165,146,0.45)' : 'rgba(235,201,134,0.7)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.bezierCurveTo(x1, y1 + (y2 - y1) * 0.42, x2, y2 - (y2 - y1) * 0.42, x2, y2); ctx.stroke();
+      const my = (y1 + y2) / 2, mx = (x1 + x2) / 2;
+      ctx.fillStyle = crisisEdge ? '#ff8772' : deadEdge ? '#8c8578' : '#d8b777';
+      ctx.beginPath(); ctx.moveTo(mx, my - 3); ctx.lineTo(mx + 3, my); ctx.lineTo(mx, my + 3); ctx.lineTo(mx - 3, my); ctx.closePath(); ctx.fill();
+    }
+    // portrait cards
+    for (const node of data.nodes) {
+      const a = node.a;
+      const x = node.x - CARD_W / 2, y = node.y - CARD_H / 2;
+      const dead = !!a.dead;
+      const dg = a.dignity || {};
+      const clan = clanOfA(a);
+      const isKing = dg.highKing, isChief = dg.chief, isCrown = dg.crownHeir, isHeir = dg.heir, isRegent = dg.regent, isClaimant = dg.claimant;
+      const focusHere = a.id === data.focusId;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 5;
+      treeRoundRect(ctx, x, y, CARD_W, CARD_H, 10);
+      const bg = ctx.createLinearGradient(0, y, 0, y + CARD_H);
+      if (dead) { bg.addColorStop(0, 'rgba(35,39,45,0.97)'); bg.addColorStop(1, 'rgba(18,21,26,0.97)'); }
+      else { bg.addColorStop(0, 'rgba(33,41,51,0.98)'); bg.addColorStop(1, 'rgba(14,18,24,0.98)'); }
+      ctx.fillStyle = bg; ctx.fill();
+      ctx.restore();
+      // portrait panel
+      ctx.save();
+      treeRoundRect(ctx, x + 4, y + 4, CARD_W - 8, 72, 7);
+      ctx.clip();
+      const px = node.x, py = y + 76;
+      const halo = ctx.createRadialGradient(px, y + 36, 3, px, y + 40, 58);
+      halo.addColorStop(0, dead ? 'rgba(95,105,114,0.75)' : mixHex(clan.tint, '#f0dba8', 0.32));
+      halo.addColorStop(0.56, dead ? 'rgba(55,63,72,0.8)' : mixHex(clan.tint, '#0e141b', 0.48));
+      halo.addColorStop(1, 'rgba(9,12,17,0.98)');
+      ctx.fillStyle = halo; ctx.fillRect(x + 4, y + 4, CARD_W - 8, 72);
+      if (!dead && (isKing || isChief || isCrown || isRegent)) {
+        ctx.strokeStyle = isKing ? 'rgba(244,204,111,0.32)' : isRegent ? 'rgba(140,210,228,0.26)' : 'rgba(230,196,130,0.24)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(px, py - 34, 27, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.globalAlpha = dead ? 0.85 : 1;
+      drawTreeBust(ctx, px, py, a, dead, dg, 0.94);
+      ctx.restore();
+      if (dead) {
+        ctx.fillStyle = 'rgba(12,17,23,0.3)';
+        treeRoundRect(ctx, x + 4, y + 4, CARD_W - 8, 72, 7); ctx.fill();
+        ctx.strokeStyle = 'rgba(205,196,174,0.5)'; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+        const cx = x + CARD_W - 16, cy = y + 15;
+        ctx.beginPath(); ctx.moveTo(cx - 4, cy - 4); ctx.lineTo(cx + 4, cy + 4); ctx.moveTo(cx + 4, cy - 4); ctx.lineTo(cx - 4, cy + 4); ctx.stroke();
+      }
+      // border
+      let border = 'rgba(196,183,158,0.28)', lw = 1.2;
+      if (dead) border = 'rgba(118,116,110,0.42)';
+      else if (isClaimant) { border = '#ff8b75'; lw = 2.1; }
+      else if (isKing) { border = '#f1ca75'; lw = 2.2; }
+      else if (isCrown || isHeir) { border = '#d8bb7e'; lw = 1.7; }
+      else if (isChief) { border = '#caa15e'; lw = 1.7; }
+      else if (isRegent) { border = '#8bc6d8'; lw = 1.7; }
+      else if (focusHere) { border = 'rgba(242,220,166,0.8)'; lw = 1.6; }
+      treeRoundRect(ctx, x, y, CARD_W, CARD_H, 10);
+      ctx.strokeStyle = border; ctx.lineWidth = lw; ctx.stroke();
+      if (focusHere) {
+        treeRoundRect(ctx, x - 3, y - 3, CARD_W + 6, CARD_H + 6, 12);
+        ctx.strokeStyle = 'rgba(241,218,164,0.32)'; ctx.lineWidth = 1.2; ctx.stroke();
+        ctx.fillStyle = 'rgba(241,218,164,0.9)';
+        ctx.beginPath(); ctx.moveTo(node.x, y - 7); ctx.lineTo(node.x + 4, y - 2); ctx.lineTo(node.x, y + 3); ctx.lineTo(node.x - 4, y - 2); ctx.closePath(); ctx.fill();
+      }
+      // name (ellipsized to fit)
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.font = '600 10.4px "Spectral", Georgia, serif';
+      let nm = a.name;
+      while (ctx.measureText(nm).width > CARD_W - 9 && nm.length > 4) nm = nm.slice(0, -2);
+      if (nm !== a.name) nm += '…';
+      ctx.fillStyle = dead ? 'rgba(196,190,177,0.78)' : '#f1e8d7';
+      ctx.fillText(nm, node.x, y + 91);
+      // relation
+      ctx.font = '500 6.4px ui-monospace, monospace';
+      ctx.fillStyle = dead ? 'rgba(155,148,134,0.72)' : 'rgba(179,166,145,0.86)';
+      ctx.fillText(node.relation.toUpperCase(), node.x, y + 101);
+      // current title row
+      let tline = '';
+      if (dead) tline = a.deadTitle ? 'Late ' + a.deadTitle : 'Deceased';
+      else { const rr = royalRoles(a); tline = rr.length ? rr.join(' · ') : (a.title || ''); }
+      if (tline) {
+        ctx.font = '600 6.8px "Cinzel", Georgia, serif';
+        ctx.fillStyle = dead ? 'rgba(196,164,108,0.62)' : isClaimant ? '#ffab9c' : (isKing || isCrown || isHeir || isRegent || isChief) ? '#f1d08d' : '#9ecbd8';
+        let tl = tline.toUpperCase();
+        const original = tl;
+        while (ctx.measureText(tl).width > CARD_W - 8 && tl.length > 4) tl = tl.slice(0, -2);
+        if (tl !== original) tl += '…';
+        ctx.fillText(tl, node.x, y + 110);
+      }
+      state.treeRects.push({ id: a.id, x: node.x, y: node.y, w: CARD_W, h: CARD_H });
+    }
+    ctx.restore();
+    // canvas-space counters
+    const anc = data.nodes.filter(n => n.gen < 0).length, desc = data.nodes.filter(n => n.gen > 0).length;
+    ctx.font = '600 6.5px ui-monospace, monospace';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = 'rgba(200,184,152,0.58)';
+    ctx.fillText(`${anc} ANCESTOR${anc === 1 ? '' : 'S'} · ${desc} DESCENDANT${desc === 1 ? '' : 'S'}`, 10, 16);
+    ctx.textAlign = 'right';
+    const zoomPct = Math.round(view.scale / Math.max(0.01, state.treeFit ? Math.min(1.22, Math.max(0.4, Math.min((cw - 68) / state.treeFit.w, (ch - 68) / state.treeFit.h))) : 1) * 100);
+    ctx.fillStyle = 'rgba(200,184,152,0.45)';
+    ctx.fillText(`${Math.max(25, zoomPct)}%`, cw - 10, 16);
+    if (data.nodes.length === 1) {
+      ctx.textAlign = 'center';
+      ctx.font = 'italic 10px "Spectral", Georgia, serif';
+      ctx.fillStyle = 'rgba(184,170,146,0.68)';
+      ctx.fillText('No recorded ancestors or descendants yet. The line begins here.', cw / 2, ch - 16);
+    }
+  }
+
+  function zoomTreeAt(factor, localX = null, localY = null) {
+    const cv = el.familyCanvas;
+    if (!state.treeView) return;
+    const cw = cv.clientWidth || 330, ch = cv.clientHeight || 280;
+    const px = localX == null ? cw / 2 : localX, py = localY == null ? ch / 2 : localY;
+    const v = state.treeView;
+    const newScale = Math.max(0.32, Math.min(3.2, v.scale * factor));
+    const wx = (px - v.tx) / v.scale, wy = (py - v.ty) / v.scale;
+    v.scale = newScale;
+    v.tx = px - wx * newScale;
+    v.ty = py - wy * newScale;
+    drawFamilyCanvas();
+  }
+
+  function renderTraitInheritance(a) {
+    if (!el.traitInheritance) return;
+    const parents = (a.parents || []).map(id => sim.agent(id)).filter(Boolean);
+    const clan = clanOfA(a);
+    const roles = royalRoles(a);
+    const tags = [];
+    if (a.dead) tags.push(`<span class="family-tag">${a.deadTitle ? 'Late ' + esc(a.deadTitle) : 'Deceased'}</span>`);
+    else if (roles.length) roles.forEach(r => tags.push(`<span class="family-tag ${r === 'Claimant' ? 'crisis' : 'royal'}">${esc(r)}</span>`));
+    else tags.push(`<span class="family-tag">${esc(clan.name)}</span>`);
+    tags.push(`<span class="family-tag">Generation ${a.generation}</span>`);
+    tags.push(`<span class="family-tag">${a.sex === 'f' ? 'Woman' : 'Man'} · age ${Math.floor(a.age)}</span>`);
+    if (a.dead && a.deathCause) tags.push(`<span class="family-tag">Died: ${esc(a.deathCause)}</span>`);
+    const parentNames = parents.length ? parents.map(p => `${esc(p.name)}${p.dead ? ' (late)' : ''}`).join(' &amp; ') : '';
+    let note;
+    if (parents.length) note = `Inherited from ${parentNames}. The pale tick marks the parents’ average; bright is this life’s genome after mutation drift.`;
+    else note = 'First of this recorded line — no parent genome survives to compare against.';
+    const html = [];
+    html.push(`<div class="family-tags">${tags.join('')}</div>`);
+    html.push(`<p class="trait-note">${note}</p>`);
+    for (const [key, label] of TREE_TRAITS) {
+      const value = a.genome[key] ?? 0.5;
+      const pVals = parents.map(p => p.genome[key]).filter(v => typeof v === 'number');
+      const pAvg = pVals.length ? pVals.reduce((s, v) => s + v, 0) / pVals.length : null;
+      const drift = pAvg != null ? value - pAvg : null;
+      const driftHtml = drift == null ? '' : ` <em class="${drift >= 0 ? '' : 'down'}">${drift >= 0 ? '+' : ''}${Math.round(drift * 100)} drift</em>`;
+      const tick = pAvg != null ? `<s style="left:${(Math.max(0, Math.min(1, pAvg)) * 100).toFixed(1)}%"></s>` : '';
+      html.push(`<div class="trait-row"><div class="trait-top"><span>${label}</span><b>${Math.round(value * 100)}${driftHtml}</b></div><div class="trait-meter"><i style="width:${(Math.max(0, Math.min(1, value)) * 100).toFixed(1)}%"></i>${tick}</div></div>`);
+    }
+    const disc = a.discoveries.length ? a.discoveries.map(d => TECHS[d.id]?.name || d.id).join(', ') : '';
+    if (disc) html.push(`<p class="trait-note" style="margin-top:3px">Discoveries: ${esc(disc)}</p>`);
+    el.traitInheritance.innerHTML = html.join('');
+  }
+
+  function bindFamilyControls() {
+    if (familyBound) return;
+    familyBound = true;
+    const cv = el.familyCanvas;
+    if (!cv) return;
+    el.treeZoomIn.onclick = () => zoomTreeAt(1.24);
+    el.treeZoomOut.onclick = () => zoomTreeAt(0.8);
+    el.treeFit.onclick = () => {
+      const rect = cv.getBoundingClientRect();
+      state.treeView = null;
+      fitTreeView(cv.clientWidth || rect.width, cv.clientHeight || rect.height);
+      drawFamilyCanvas();
+    };
+    const local = (e) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const hitNode = (localX, localY) => {
+      if (!state.treeView) return null;
+      const wx = (localX - state.treeView.tx) / state.treeView.scale;
+      const wy = (localY - state.treeView.ty) / state.treeView.scale;
+      for (const r of state.treeRects) {
+        if (Math.abs(wx - r.x) <= r.w / 2 + 4 && Math.abs(wy - r.y) <= r.h / 2 + 4) return r.id;
+      }
+      return null;
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.cancelable) e.preventDefault();
+      try { cv.setPointerCapture(e.pointerId); } catch (_) { /* synthetic pointer */ }
+      state.treePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, start: performance.now() });
+      if (state.treePointers.size === 1) {
+        state.treeGestureMoved = false;
+        state.treePinchStart = 0;
+      } else if (state.treePointers.size === 2) {
+        state.treeGestureMoved = true;
+        const pts = [...state.treePointers.values()];
+        state.treePinchStart = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        state.treePinchZoom = state.treeView ? state.treeView.scale : 1;
+        state.treePinchMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      const p = state.treePointers.get(e.pointerId);
+      if (!p) return;
+      if (e.cancelable) e.preventDefault();
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      if (state.treePointers.size === 1) {
+        if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 5) state.treeGestureMoved = true;
+        if (state.treeGestureMoved && state.treeView) {
+          state.treeView.tx += dx; state.treeView.ty += dy;
+          drawFamilyCanvas();
+        }
+      } else if (state.treePointers.size >= 2 && state.treeView) {
+        state.treeGestureMoved = true;
+        const pts = [...state.treePointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        const midX = (pts[0].x + pts[1].x) / 2, midY = (pts[0].y + pts[1].y) / 2;
+        const locMid = local({ clientX: midX, clientY: midY });
+        if (state.treePinchStart > 8) {
+          const target = Math.max(0.32, Math.min(3.2, state.treePinchZoom * (dist / state.treePinchStart)));
+          const v = state.treeView;
+          // pan with the midpoint first
+          if (state.treePinchMid) { v.tx += midX - state.treePinchMid.x; v.ty += midY - state.treePinchMid.y; }
+          state.treePinchMid = { x: midX, y: midY };
+          const wx2 = (locMid.x - v.tx) / v.scale, wy2 = (locMid.y - v.ty) / v.scale;
+          v.scale = target;
+          v.tx = locMid.x - wx2 * target;
+          v.ty = locMid.y - wy2 * target;
+          drawFamilyCanvas();
+        }
+      }
+    });
+    const end = (e) => {
+      const p = state.treePointers.get(e.pointerId);
+      if (!p) return;
+      const wasSingle = state.treePointers.size === 1;
+      const moved = state.treeGestureMoved;
+      const elapsed = performance.now() - p.start;
+      state.treePointers.delete(e.pointerId);
+      if (state.treePointers.size < 2) state.treePinchStart = 0;
+      if (state.treePointers.size === 1) {
+        const rest = [...state.treePointers.values()][0];
+        rest.sx = rest.x; rest.sy = rest.y;
+        state.treeGestureMoved = true;
+      }
+      if (wasSingle && e.type === 'pointerup' && !moved && elapsed < 650) {
+        const loc = local(e);
+        const id = hitNode(loc.x, loc.y);
+        if (id != null && id !== state.treeFocusId) focusTreeOn(id);
+      }
+    };
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+    cv.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const loc = local(e);
+      zoomTreeAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.04 : 0.0012)), loc.x, loc.y);
+    }, { passive: false });
+  }
+
+  // ---------------------------------------------------------------------------
   // HUD updates
   // ---------------------------------------------------------------------------
   function updateRealm(sum) {
@@ -393,6 +1040,7 @@ function start() {
     el.eraName.textContent = ERA_NAMES[sum.era.era];
     el.eraBar.style.width = `${(sum.techs / sum.techTotal) * 100}%`;
     el.eraSub.textContent = sum.techs ? `${sum.techs} of ${sum.techTotal} discoveries · ${sum.structures} structures` : 'Nothing yet discovered';
+    updateCrownHud();
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -401,26 +1049,85 @@ function start() {
 
     const order = ['red', 'ash', 'stag', 'outlaw'];
     const rows = [];
+    let openCrises = sim.kingCrisis ? 1 : 0;
     for (const id of order) {
       const c = sim.clanMap[id];
       if (!c || (id === 'outlaw' && c.pop === 0)) continue;
       const leader = c.leaderId ? sim.agent(c.leaderId) : null;
       const isKing = leader && sim.kingId === leader.id;
+      const crisis = c.crisis || null;
+      if (crisis) openCrises++;
+      const heir = c.heirId ? sim.agent(c.heirId) : null;
+      const regent = c.regentId ? sim.agent(c.regentId) : null;
       let rel = '';
       if (isKing) rel = 'High King';
       else if (leader) rel = leader.title || 'Chief';
-      else rel = 'No chief';
+      else rel = crisis ? 'Contested' : 'No chief';
       const feudCount = [...sim.clans].filter(o => o.id !== id && o.id !== 'outlaw' && !o.hidden && sim.feuds.has([id, o.id].sort().join('|'))).length;
       if (feudCount) rel += ` · ${feudCount} feud${feudCount > 1 ? 's' : ''}`;
-      rows.push(`<div class="clan-row ${feudCount ? 'feud' : ''}">
+      let sub = leader ? esc(leader.name) + (isKing ? ' · Crowned' : '') : (id === 'outlaw' ? 'No masters' : (crisis ? 'Throne contested' : 'Leaderless'));
+      if (leader && leader.age < 16 && regent) sub += ` · Regent ${esc(regent.name)}`;
+      let heirLine = '';
+      if (id !== 'outlaw') {
+        if (crisis) {
+          const names = crisis.claimants.map(cl => { const a = sim.agent(cl.id); return a ? esc(a.name) : ''; }).filter(Boolean).slice(0, 3).join(' vs ');
+          heirLine = `<em class="crisis">Succession crisis · ${names}</em>`;
+        } else if (heir) {
+          heirLine = `<em class="${heir.age < 16 ? 'royal' : ''}">Heir: ${esc(heir.name)} · age ${Math.floor(heir.age)}${heir.age < 16 ? ' · child' : ''} · ${esc(c.heirBasis || 'heir')}</em>`;
+        } else {
+          heirLine = `<em>No heir declared</em>`;
+        }
+      } else {
+        heirLine = `<em>${c.pop} outlaw${c.pop === 1 ? '' : 's'} in the dark wood</em>`;
+      }
+      const crownHeirLeader = leader && leader.dignity && leader.dignity.crownHeir && !isKing;
+      const chip = crisis ? '<span class="royal-chip crisis">Crisis</span>' : isKing ? '<span class="royal-chip">High King</span>' : (leader && leader.age < 16) ? '<span class="royal-chip">Regency</span>' : crownHeirLeader ? '<span class="royal-chip">Crown Heir</span>' : '';
+      rows.push(`<div class="clan-row ${feudCount ? 'feud' : ''} ${crisis ? 'crisis' : ''}">
         <i class="clan-swatch" style="--tint:${c.tint}"></i>
-        <div class="clan-info"><strong>${esc(c.name)}</strong><small>${leader ? esc(leader.name) + (isKing ? ' · Crowned' : '') : (id === 'outlaw' ? 'No masters' : 'Leaderless')} · ${rel}</small></div>
-        <div class="clan-meta"><b>${c.pop}</b>grain ${c.food} · ${c.structures} built</div>
+        <div class="clan-info"><strong>${esc(c.name)}</strong><small>${sub} · ${rel}</small>${heirLine}</div>
+        <div class="clan-meta"><b>${c.pop}</b>grain ${c.food} · ${c.structures} built${chip}</div>
       </div>`);
     }
     el.clanList.innerHTML = rows.join('');
     const cultTxt = sim.religion.cult ? `Cult: ${sim.religion.cult}` : (sim.knows.has('faith') ? 'Rites forming' : 'No faith');
-    el.omenLine.textContent = `${sim.feuds.size} feud${sim.feuds.size === 1 ? '' : 's'} · ${cultTxt} · ${Math.floor(sim.religion.rites)} rites · ${sim.blood.length ? sim.blood.length + ' bloodstains' : 'No blood spilled'}`;
+    const crownTxt = sim.kingCrisis ? 'Crown contested' : sim.kingId ? 'High King crowned' : 'No High King';
+    el.omenLine.textContent = `${crownTxt} · ${openCrises ? openCrises + ' succession crisis' + (openCrises > 1 ? 'es' : '') : 'line of succession holds'} · ${sim.feuds.size} feud${sim.feuds.size === 1 ? '' : 's'} · ${cultTxt} · ${Math.floor(sim.religion.rites)} rites`;
+  }
+
+  const CROWN_SVG = '<svg viewBox="0 0 24 24"><path d="M4 17 2.8 7.5 8 11l4-6 4 6 5.2-3.5L20 17z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M5 20h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
+  function updateCrownHud() {
+    const box = el.crownBlock;
+    if (!box) return;
+    const king = sim.kingId ? sim.agent(sim.kingId) : null;
+    const crisis = sim.kingCrisis;
+    if (crisis) {
+      const names = crisis.claimants.map(cl => { const a = sim.agent(cl.id); return a ? esc(a.name) : ''; }).filter(Boolean);
+      const heirA = sim.agent(crisis.heirId);
+      const heirName = heirA ? esc(heirA.name) : '';
+      const rivals = names.filter(n => n !== heirName).join(' & ') || 'rival claimants';
+      box.className = 'crown-block crisis';
+      box.innerHTML = `<span class="eyebrow">Succession Crisis</span>
+        <div class="crown-row"><span class="crown-crest">${CROWN_SVG}</span><div><strong>The High Crown is contested</strong><small>Heir <b>${heirName || '—'}</b> against ${rivals}. The clans choose sides and settle it by will and blood.</small></div></div>`;
+      return;
+    }
+    if (!king || king.dead) {
+      box.className = 'crown-block';
+      box.innerHTML = `<span class="eyebrow">The High Crown</span><div class="crown-empty">No High King sits above the clans. A chief with a shrine or keep and enough power may be crowned.</div>`;
+      return;
+    }
+    const kingClan = sim.clanMap[king.clan];
+    const heir = sim.kingHeirId ? sim.agent(sim.kingHeirId) : null;
+    const regent = sim.kingRegentId ? sim.agent(sim.kingRegentId) : null;
+    const underRegency = king.age < 16 && regent;
+    let heirLine = 'No heir declared';
+    if (heir) {
+      const hc = sim.clanMap[heir.clan];
+      const cross = hc && heir.clan !== king.clan ? ` of the ${esc(hc.name)}` : '';
+      heirLine = `Heir: <b>${esc(heir.name)}</b>${cross} · age ${Math.floor(heir.age)}${heir.age < 16 ? ' · a child' : ''} · ${esc(sim.kingHeirBasis || 'heir')}`;
+    }
+    box.className = 'crown-block';
+    box.innerHTML = `<span class="eyebrow">The High Crown</span>
+      <div class="crown-row"><span class="crown-crest">${CROWN_SVG}</span><div><strong>High King ${esc(king.name)}${kingClan ? ` of the ${esc(kingClan.name)}` : ''}</strong><small>${underRegency ? `Child ruler · Regent <b>${esc(regent.name)}</b>` : 'Crowned above the clans'}<br>${heirLine}</small></div></div>`;
   }
 
   function updateChronicle() {
@@ -633,9 +1340,12 @@ function start() {
     el.brainReward.style.color = a.dopamine > 0.06 ? '#f1cf81' : '#a7c7a0';
   }
 
+  bindFamilyControls();
   window.addEventListener('resize', () => {
     renderer.resize();
     closePanels();
+    state.treeView = null;
+    state.treeDims = null;
     setTimeout(() => { if (state.selected?.type === 'agent') updateInspector(true); }, 60);
   });
   // touchstart / pointerdown on canvas hides mobile panels & hint

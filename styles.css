@@ -214,3 +214,68 @@ canvas#stage:active{cursor:grabbing}
   .reign-dot,.loading-crown{animation:none}
   *{animation-duration:.01ms!important;transition-duration:.01ms!important}
 }
+
+/* ---------- Dynasty & royal succession ---------- */
+.crown-block{margin:0;padding:10px 14px;border-bottom:1px solid var(--line-soft);background:linear-gradient(135deg,rgba(201,162,92,.13),rgba(122,31,44,.08) 70%,transparent)}
+.crown-block .eyebrow{color:var(--gold-bright)}
+.crown-row{display:flex;gap:9px;align-items:flex-start;margin-top:6px}
+.crown-row .crown-crest{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;border:1px solid rgba(236,208,141,.5);background:rgba(10,13,18,.55);color:var(--gold-bright);box-shadow:0 0 14px rgba(236,208,141,.18)}
+.crown-row .crown-crest svg{width:15px;height:15px}
+.crown-row strong{display:block;font-family:var(--display);font-size:12.5px;font-weight:600;letter-spacing:.04em;color:var(--bone);line-height:1.2}
+.crown-row small{display:block;margin-top:3px;font-family:var(--mono);font-size:7px;line-height:1.55;letter-spacing:.02em;color:var(--bone-dim)}
+.crown-row small b{color:var(--gold-bright);font-weight:500}
+.crown-block.crisis{background:linear-gradient(135deg,rgba(168,67,56,.28),rgba(20,12,12,.4))}
+.crown-block.crisis .crown-row strong{color:#ffb4a6}
+.crown-block.crisis .crown-crest{border-color:rgba(255,120,102,.65);color:#ff9d8c;box-shadow:0 0 16px rgba(255,107,88,.3);animation:crisisPulse 1.8s ease-in-out infinite}
+@keyframes crisisPulse{0%,100%{box-shadow:0 0 8px rgba(255,107,88,.22)}50%{box-shadow:0 0 20px rgba(255,107,88,.58)}}
+.crown-empty{margin-top:5px;font-size:10.5px;font-style:italic;color:var(--bone-dim);line-height:1.45}
+
+.clan-row{transition:background .25s ease}
+.clan-row.crisis{background:linear-gradient(90deg,rgba(168,67,56,.22),transparent 82%);box-shadow:inset 2px 0 0 #d85d4e}
+.clan-info em{display:block;margin-top:2px;font-style:normal;font-family:var(--mono);font-size:7px;letter-spacing:.015em;color:var(--bone-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:182px}
+.clan-info em.royal{color:var(--gold-bright)}
+.clan-info em.crisis{color:#ffaea0;animation:crisisPulse 1.8s ease-in-out infinite}
+.clan-meta .royal-chip{display:inline-block;margin-top:3px;padding:2px 5px;border-radius:5px;font-family:var(--mono);font-size:6px;letter-spacing:.06em;text-transform:uppercase;background:rgba(201,162,92,.16);color:var(--gold-bright);border:1px solid rgba(201,162,92,.35)}
+.clan-meta .royal-chip.crisis{background:rgba(168,67,56,.25);color:#ffb0a3;border-color:rgba(255,120,102,.45)}
+.chron-item.succession .chron-meta i{background:#e3bd70}
+.chron-item.duel .chron-meta i{background:#8fb7a1}
+.chron-item.succession{border-left:2px solid rgba(227,189,112,.5)}
+.chron-item.crisis .chron-meta i{background:#ff6753}
+.chron-item.crisis{border-left:2px solid rgba(255,103,83,.7)}
+
+/* family tree viewer */
+.family-wrap{border:1px solid var(--line-soft);border-radius:12px;overflow:hidden;background:radial-gradient(ellipse at 50% 45%,#18212b 0%,#0a0e14 82%)}
+.family-bar{display:flex;align-items:center;gap:6px;padding:6px 7px;border-bottom:1px solid var(--line-soft);background:rgba(4,7,11,.55)}
+.tree-back{flex:none;height:26px;padding:0 9px;border-radius:7px;border:1px solid rgba(201,162,92,.45);background:rgba(201,162,92,.12);color:var(--gold-bright);font-family:var(--display);font-size:8.5px;font-weight:600;letter-spacing:.06em}
+.tree-back:hover{background:rgba(201,162,92,.22)}
+.family-crumb{flex:1;min-width:0;font-family:var(--display);font-size:10.5px;font-weight:600;letter-spacing:.04em;color:var(--bone);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:2px}
+.family-zoom{display:flex;gap:3px;flex:none}
+.family-zoom button{min-width:27px;height:26px;padding:0 7px;border-radius:7px;border:1px solid var(--line-soft);background:rgba(255,255,255,.04);font-family:var(--mono);font-size:11px;color:var(--bone-dim);transition:background .2s,color .2s,border-color .2s}
+.family-zoom button:hover{color:var(--gold-bright);border-color:rgba(201,162,92,.45);background:rgba(201,162,92,.12)}
+.family-zoom button:active{transform:translateY(1px)}
+.family-zoom #treeFit{font-family:var(--display);font-size:8px;font-weight:600;letter-spacing:.07em}
+.family-canvas-wrap{position:relative;height:clamp(250px,39vh,340px);overflow:hidden;background:radial-gradient(ellipse at 50% 48%,rgba(38,52,66,.55) 0%,rgba(9,12,17,.25) 76%);cursor:grab;touch-action:none}
+.family-canvas-wrap:active{cursor:grabbing}
+#familyCanvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+.family-hint{padding:5px 9px 6px;border-top:1px solid rgba(255,255,255,.055);background:rgba(4,7,11,.4);font-family:var(--mono);font-size:6.8px;letter-spacing:.045em;color:var(--muted);text-align:center}
+#traitInheritance{display:flex;flex-direction:column;gap:6px}
+.trait-note{margin:0 0 2px;font-size:10.5px;line-height:1.55;color:var(--bone-dim);font-style:italic}
+.trait-note em{color:var(--gold-bright);font-style:normal}
+.trait-row{display:flex;flex-direction:column;gap:3px}
+.trait-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-family:var(--mono);font-size:7px;letter-spacing:.05em;text-transform:uppercase;color:var(--bone-dim)}
+.trait-top b{font-weight:500;color:var(--bone);letter-spacing:0}
+.trait-top b em{font-style:normal;color:var(--gold-bright)}
+.trait-top b em.down{color:#8fb6cf}
+.trait-meter{position:relative;height:6px;border-radius:99px;background:rgba(255,255,255,.085);overflow:visible}
+.trait-meter i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,rgba(201,162,92,.5),var(--gold-bright));box-shadow:0 0 8px rgba(236,208,141,.18)}
+.trait-meter s{position:absolute;top:-3px;width:2px;height:12px;border-radius:2px;background:rgba(235,236,228,.85);box-shadow:0 0 0 1px rgba(10,13,18,.8);text-decoration:none}
+.family-tags{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 3px}
+.family-tag{font-family:var(--mono);font-size:7.5px;letter-spacing:.03em;padding:3px 7px;border-radius:99px;border:1px solid var(--line-soft);background:rgba(255,255,255,.035);color:var(--bone-dim)}
+.family-tag.royal{color:var(--gold-bright);border-color:rgba(201,162,92,.4);background:rgba(201,162,92,.12)}
+.family-tag.crisis{color:#ffb0a3;border-color:rgba(255,120,102,.45);background:rgba(168,67,56,.18)}
+.inspector.royal{border-color:rgba(201,162,92,.58);box-shadow:0 28px 70px rgba(0,0,0,.68),0 0 0 1px rgba(201,162,92,.1),inset 0 1px 0 rgba(255,236,196,.1)}
+@media (max-width:780px){
+  .family-canvas-wrap{height:clamp(230px,34dvh,310px)}
+  .family-crumb{font-size:9.5px}
+  .family-hint{font-size:6.2px}
+}
