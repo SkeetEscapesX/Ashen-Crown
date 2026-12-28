@@ -115,6 +115,7 @@ export class AshenRenderer {
     this.agentViews = new Map();
     this.animalViews = new Map();
     this.structureViews = new Map();
+    this.caravanViews = new Map();
     this.monolithViews = new Map();
     this.selected = null;
     this.followId = null;
@@ -716,6 +717,43 @@ export class AshenRenderer {
           this.addBoxTo(g, 0.26, 0.16, 0.26, this.mats.grain, -0.62, 0.14, 0.55, 0, 0.3, 0, false);
           break;
         }
+        case 'market': {
+          // timber stall frame
+          for (const [px, pz] of [[-1.45, -0.75], [1.45, -0.75], [-1.45, 0.85], [1.45, 0.85]]) this.addBoxTo(g, 0.12, 2.05, 0.12, this.mats.woodDark, px, 1.02, pz);
+          this.addBoxTo(g, 3.1, 0.1, 0.1, this.mats.log, 0, 2.1, -0.75);
+          this.addBoxTo(g, 3.1, 0.1, 0.1, this.mats.log, 0, 2.1, 0.85);
+          // striped awning in the clan's colours and hemp
+          for (let i = 0; i < 5; i++) {
+            const x = -1.46 + i * 0.73;
+            const cloth = i % 2 === 0 ? clanMat.banner : this.mats.hay;
+            this.addBoxTo(g, 0.73, 0.07, 2.3, cloth, x, 2.17, 0.04, 0.09, 0, 0, false);
+          }
+          // counter and trestles
+          this.addBoxTo(g, 2.55, 0.14, 0.78, this.mats.wood, 0, 0.86, 0.35);
+          this.addBoxTo(g, 0.14, 0.78, 0.14, this.mats.woodDark, -1.05, 0.44, 0.35);
+          this.addBoxTo(g, 0.14, 0.78, 0.14, this.mats.woodDark, 1.05, 0.44, 0.35);
+          // grain sacks along the counter
+          for (let i = 0; i < 3; i++) this.addCylTo(g, 0.19, 0.23, 0.35, this.mats.grain, -0.78 + i * 0.5, 1.1, 0.28, 6);
+          // iron ingots and rolled hides
+          this.addBoxTo(g, 0.48, 0.11, 0.28, this.mats.iron, 0.72, 1.0, 0.34);
+          this.addBoxTo(g, 0.44, 0.09, 0.26, this.mats.metal, 0.62, 0.91, 0.3);
+          this.addCylTo(g, 0.13, 0.13, 0.62, this.mats.hide, -0.45, 0.99, 0.52, 7, 0, 0, Math.PI / 2);
+          // crates and a barrel
+          this.addBoxTo(g, 0.55, 0.5, 0.55, this.mats.wood, 1.45, 0.25, 0.9);
+          this.addBoxTo(g, 0.45, 0.42, 0.45, this.mats.woodDark, 1.86, 0.21, 0.35);
+          this.addCylTo(g, 0.22, 0.25, 0.5, this.mats.woodDark, -1.75, 0.25, 0.95, 7);
+          // banner pole
+          this.addCylTo(g, 0.05, 0.07, 2.55, this.mats.woodDark, -1.9, 1.27, 0.95, 5);
+          this.addBoxTo(g, 0.04, 0.85, 0.52, clanMat.banner, -1.9, 2.2, 0.67, 0, 0, 0, false);
+          // market-day lanterns (shown only while a market day is live)
+          for (const [lx, ly, lz] of [[-1.45, 1.92, 0.85], [1.45, 1.92, 0.85]]) {
+            const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.14, 6, 5), this.mats.emberHot);
+            lantern.position.set(lx, ly, lz); lantern.visible = false; lantern.userData.marketLantern = true; g.add(lantern);
+            const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex, color: 0xffb85c, transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending }));
+            glow.scale.set(1.7, 1.7, 1); glow.position.set(lx, ly, lz); glow.visible = false; glow.userData.marketLantern = true; g.add(glow);
+          }
+          break;
+        }
         case 'keep': {
           // stone tower keep
           this.addBoxTo(g, 3.3, 0.55, 3.3, this.mats.stoneDark, 0, 0.28, 0);
@@ -738,7 +776,9 @@ export class AshenRenderer {
     }
     g.traverse(o => { if (o.isMesh) { if (o.material && o.material.transparent) o.renderOrder = 2; } });
     this.scene.add(g);
-    this.structureViews.set(st.id, { group: g, version: st.version, built: st.built, type: st.type, x: st.x, z: st.z });
+    const lanterns = [];
+    g.traverse(o => { if (o.userData.marketLantern) lanterns.push(o); });
+    this.structureViews.set(st.id, { group: g, version: st.version, built: st.built, type: st.type, x: st.x, z: st.z, lanterns });
   }
 
   addRockSmall(g, x, y, z, r) {
@@ -758,6 +798,10 @@ export class AshenRenderer {
       if (st.built) {
         const v = this.structureViews.get(st.id);
         if (v && v.group) v.group.position.y = groundHeight(st.x, st.z);
+        if (st.type === 'market' && v && v.lanterns && v.lanterns.length) {
+          const live = sim.marketDay.active;
+          for (const l of v.lanterns) l.visible = live;
+        }
       }
     }
     for (const [id, view] of this.structureViews) {
@@ -784,6 +828,92 @@ export class AshenRenderer {
       }
     }
     for (const [id, g] of this.monolithViews) if (!mseen.has(id)) { this.scene.remove(g); this.monolithViews.delete(id); }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pack-mule caravans
+  // ---------------------------------------------------------------------------
+
+  makeCaravanGroup(c) {
+    const g = new THREE.Group();
+    const cloth = this.clanMats[c.from]?.banner || this.mats.banner;
+    const muleMat = this.mats.hide;
+    const muleBody = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.46, 0.95), muleMat); muleBody.position.set(0, 0.88, 0.5); g.add(muleBody);
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.44, 0.26), muleMat); neck.position.set(0, 1.14, 0.98); neck.rotation.x = 0.42; g.add(neck);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.44), muleMat); head.position.set(0, 1.3, 1.2); g.add(head);
+    for (const ex of [-0.09, 0.09]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.2, 4), muleMat); ear.position.set(ex, 1.5, 1.1); ear.rotation.x = -0.2; g.add(ear);
+    }
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.36, 0.05), muleMat); tail.position.set(0, 0.8, 0.02); tail.rotation.x = 0.4; g.add(tail);
+    const blanket = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.06, 0.5), cloth); blanket.position.set(0, 1.13, 0.5); g.add(blanket);
+    const legGeo = new THREE.BoxGeometry(0.11, 0.5, 0.11); legGeo.translate(0, -0.25, 0);
+    const muleLegs = [];
+    for (const [lx, lz] of [[-0.18, 0.24], [0.18, 0.24], [-0.18, 0.84], [0.18, 0.84]]) {
+      const leg = new THREE.Mesh(legGeo, muleMat); leg.position.set(lx, 0.66, lz); g.add(leg); muleLegs.push(leg);
+    }
+    // cart
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.12, 1.15), this.mats.wood); bed.position.set(0, 0.62, -0.92); g.add(bed);
+    for (const sx of [-0.44, 0.44]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.3, 1.15), this.mats.woodDark); wall.position.set(sx, 0.8, -0.92); g.add(wall);
+    }
+    for (const sz of [-1.47, -0.36]) {
+      const end = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.28, 0.07), this.mats.woodDark); end.position.set(0, 0.79, sz); g.add(end);
+    }
+    const wheelGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.08, 10); wheelGeo.rotateZ(Math.PI / 2);
+    const wheels = [];
+    for (const wx of [-0.55, 0.55]) {
+      const wheel = new THREE.Mesh(wheelGeo, this.mats.woodDark); wheel.position.set(wx, 0.3, -0.92); g.add(wheel); wheels.push(wheel);
+    }
+    for (const sx of [-0.26, 0.26]) {
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.95), this.mats.woodDark); shaft.position.set(sx, 0.7, -0.08); shaft.rotation.x = 0.14; g.add(shaft);
+    }
+    // cargo
+    const goods = c.goods || {};
+    if ((goods.food || 0) > 0.4) {
+      for (const [sx, sz, sy] of [[-0.22, -1.08, 0.8], [0.18, -1.08, 0.8], [-0.02, -0.98, 0.99]]) {
+        const sack = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.3, 6), this.mats.grain); sack.position.set(sx, sy, sz); g.add(sack);
+      }
+    }
+    if ((goods.iron || 0) > 0.3) {
+      for (const [sx, sy, sz] of [[0.02, 0.72, -0.66], [-0.12, 0.8, -0.62]]) {
+        const ingot = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.09, 0.22), this.mats.iron); ingot.position.set(sx, sy, sz); g.add(ingot);
+      }
+    }
+    if ((goods.hide || 0) > 0.3) {
+      const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.56, 7), this.mats.hide);
+      roll.rotation.z = Math.PI / 2; roll.position.set(0.02, 0.76, -1.26); g.add(roll);
+    }
+    // pennant at the tail of the cart
+    const pole = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.15, 0.05), this.mats.woodDark); pole.position.set(0.38, 1.28, -1.42); g.add(pole);
+    const flag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.42, 0.32), cloth); flag.position.set(0.38, 1.62, -1.58); g.add(flag);
+    g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    g.userData = { muleLegs, wheels };
+    return g;
+  }
+
+  syncCaravans() {
+    const sim = this.sim;
+    const seen = new Set();
+    for (const c of sim.caravans) {
+      seen.add(c.id);
+      let view = this.caravanViews.get(c.id);
+      if (!view) {
+        const group = this.makeCaravanGroup(c);
+        this.scene.add(group);
+        view = { group };
+        this.caravanViews.set(c.id, view);
+      }
+      const g = view.group;
+      g.position.set(c.x, groundHeight(c.x, c.z), c.z);
+      g.rotation.y = c.facing || 0;
+      const phase = c.walkPhase || 0;
+      g.userData.muleLegs.forEach((leg, i) => { leg.rotation.x = Math.sin(phase + (i < 2 ? 0 : Math.PI)) * 0.52; });
+      g.userData.wheels.forEach(w => { w.rotation.x = -phase * 0.95; });
+      g.position.y += Math.abs(Math.sin(phase * 0.5)) * 0.025;
+    }
+    for (const [id, view] of this.caravanViews) {
+      if (!seen.has(id)) { this.scene.remove(view.group); this.caravanViews.delete(id); }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1386,6 +1516,7 @@ export class AshenRenderer {
     this.syncStructures();
     this.syncAgents(dt);
     this.syncAnimals();
+    this.syncCaravans();
     this.syncDecals();
     this.resourceUpdateTimer -= dt;
     if (this.resourceUpdateTimer <= 0) {

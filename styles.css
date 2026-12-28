@@ -47,7 +47,7 @@ canvas#stage:active{cursor:grabbing}
 .panel-head{display:flex;align-items:center;justify-content:space-between;padding:11px 14px 9px;border-bottom:1px solid var(--line-soft);font-family:var(--display);font-size:10px;font-weight:600;letter-spacing:.18em;color:var(--gold-bright);background:linear-gradient(180deg,rgba(201,162,92,.1),rgba(201,162,92,.02))}
 .collapse-btn{width:22px;height:22px;border-radius:6px;color:var(--bone-dim);font-family:var(--mono);font-size:14px;line-height:1;display:grid;place-items:center;border:1px solid var(--line-soft);transition:color .2s,background .2s}
 .collapse-btn:hover{color:var(--bone);background:rgba(201,162,92,.15)}
-.panel.collapsed .era-block,.panel.collapsed .stat-grid,.panel.collapsed .clan-list,.panel.collapsed .omen-line,.panel.collapsed .chronicle-list{display:none}
+.panel.collapsed .era-block,.panel.collapsed .stat-grid,.panel.collapsed .clan-list,.panel.collapsed .trade-ledger,.panel.collapsed .omen-line,.panel.collapsed .chronicle-list{display:none}
 .panel.collapsed{max-height:42px;width:auto;min-width:136px;background:rgba(11,14,20,.78)}
 .panel.collapsed .panel-head{border-bottom:0;padding:11px 12px 10px 14px;gap:16px}
 
@@ -278,4 +278,40 @@ canvas#stage:active{cursor:grabbing}
   .family-canvas-wrap{height:clamp(230px,34dvh,310px)}
   .family-crumb{font-size:9.5px}
   .family-hint{font-size:6.2px}
+}
+
+/* ---------- Trade, caravans & market days ---------- */
+.clan-list{flex:1 1 100px;min-height:56px}
+.trade-ledger{flex:0 1 auto;min-height:64px;max-height:220px;overflow-y:auto;border-top:1px solid var(--line-soft);padding:8px 0 6px;scrollbar-width:thin}
+.trade-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 14px 6px}
+.trade-when{font-family:var(--mono);font-size:6.5px;letter-spacing:.04em;color:var(--bone-dim);text-align:right;line-height:1.4}
+.trade-when em{display:block;font-style:normal;color:var(--bone);font-size:7px}
+.trade-when .trade-live{color:#f1d38d;text-transform:uppercase;letter-spacing:.1em}
+.trade-clan-row{display:grid;grid-template-columns:10px 1fr;align-items:start;gap:8px;padding:5px 14px;border-top:1px solid rgba(255,255,255,.035)}
+.trade-clan-row .clan-swatch{margin-top:3px}
+.trade-clan-info strong{display:block;font-family:var(--display);font-size:9.5px;font-weight:600;letter-spacing:.06em;color:var(--bone);line-height:1.15}
+.trade-chips{display:flex;flex-wrap:wrap;gap:3px;margin-top:3px}
+.trade-chip{font-family:var(--mono);font-size:6.3px;letter-spacing:.02em;padding:1px 5px;border-radius:99px;border:1px solid var(--line-soft);color:var(--bone-dim);white-space:nowrap}
+.trade-chip.plus{color:#b9d39a;border-color:rgba(139,178,116,.35);background:rgba(119,168,108,.08)}
+.trade-chip.need{color:#f0b09f;border-color:rgba(190,96,78,.4);background:rgba(168,67,56,.12)}
+.trade-chip.flat{color:var(--muted)}
+.trade-flow{display:block;margin-top:2px;font-family:var(--mono);font-size:6.2px;color:var(--muted);letter-spacing:.02em}
+.trade-roads{padding:5px 14px 4px;border-top:1px solid rgba(255,255,255,.045)}
+.trade-sub{display:block;font-family:var(--mono);font-size:6.3px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:2px}
+.trade-road{font-family:var(--mono);font-size:6.8px;line-height:1.5;color:var(--bone-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trade-road b{color:var(--gold-bright);font-weight:500}
+.trade-road.quiet{color:var(--muted);font-style:italic}
+.trade-pacts{display:flex;flex-wrap:wrap;gap:4px}
+.trade-pact{font-family:var(--mono);font-size:6.5px;padding:2px 5px;border-radius:5px;background:rgba(201,162,92,.12);border:1px solid rgba(201,162,92,.3);color:var(--gold-bright);white-space:nowrap}
+.trade-history{padding:5px 14px 2px;border-top:1px solid rgba(255,255,255,.045);display:flex;flex-direction:column;gap:2px}
+.trade-hist{font-family:var(--mono);font-size:6.3px;line-height:1.45;color:var(--bone-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trade-hist.raid{color:#f0a595}
+.chron-item.trade .chron-meta i{background:#c9a25c}
+.chron-item.raid .chron-meta i{background:#c25a48}
+.chron-item.trade{border-left:2px solid rgba(201,162,92,.45)}
+.chron-item.raid{border-left:2px solid rgba(194,90,72,.65)}
+@media (max-width:780px){
+  .panel{max-height:68dvh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+  .panel.collapsed{overflow:hidden}
+  .clan-list,.trade-ledger,.chronicle-list{overflow:visible;flex:none;max-height:none;min-height:0}
 }

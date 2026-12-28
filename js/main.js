@@ -1,5 +1,5 @@
 import {
-  AshenSim, TECHS, TECH_ORDER, STRUCTURES, CLAN_DEFS, WEAPONS, ERA_NAMES,
+  AshenSim, TECHS, TECH_ORDER, STRUCTURES, CLAN_DEFS, WEAPONS, ERA_NAMES, DAY_LENGTH,
   BRAIN_IN, BRAIN_HID, BRAIN_OUT, BRAIN_INPUTS, BRAIN_OUTPUTS, BRAIN_ACTIONS, SEASONS,
 } from './sim.js';
 import { AshenRenderer } from './render.js';
@@ -22,7 +22,20 @@ const STRUCT_DESC = {
   wall: 'Sharpened logs, stone footings and a clan banner. The first boundary that says: this ground is ours.',
   shrine: 'A ring of standing stones, a carved pole and offerings of grain. Here the clans try to bargain with thunder and the dark.',
   keep: 'Mortared stone rising above the palisade, with arrow slits, banner and fire. The valley has found itself a throne.',
+  market: 'A timber counter under a patched awning, heaped with grain sacks, iron ingots and rolled hides. On market day the kin-band gathers here to barter, gossip and load the pack-mules.',
 };
+const TRADE_LABELS = { food: 'grain', iron: 'iron', hide: 'hides' };
+function goodsText(goods) {
+  const parts = [];
+  for (const g of ['food', 'iron', 'hide']) {
+    const qty = goods[g] || 0;
+    if (qty < 0.05) continue;
+    const rounded = g === 'food' ? Math.round(qty) : Math.round(qty * 10) / 10;
+    if (rounded <= 0) continue;
+    parts.push(`${rounded} ${TRADE_LABELS[g]}`);
+  }
+  return parts.join(', ') || 'a light load';
+}
 
 function start() {
   const sim = new AshenSim(1379);
@@ -80,6 +93,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
+    tradeLedger: $('tradeLedger'),
   };
   const hintOriginal = el.hint.innerHTML;
   const panels = { realm: el.realmPanel, chronicle: el.chroniclePanel };
@@ -267,15 +281,15 @@ function start() {
     el.inspDot.style.background = clan.tint; el.inspDot.style.color = clan.tint;
     el.inspSub.textContent = s.built ? 'Erected by the labour of the kin-band' : `Laid out in Year ${sim.year} · awaiting timber, stone and hands`;
     el.placeDesc.textContent = STRUCT_DESC[s.type] || '';
-    const needs = Object.keys(s.needs).map(k => {
+    const needs = Object.keys(s.needs).length ? Object.keys(s.needs).map(k => {
       const done = s.have[k] >= s.needs[k] - 0.001;
       return `<span class="${done ? 'done' : ''}">${k} ${Math.floor(Math.min(s.have[k], s.needs[k]))} / ${s.needs[k]}</span>`;
-    }).join('');
+    }).join('') : '<span class="done">Trading post established</span>';
     const near = s.near ? ` · facing ${s.near.kind === 'monolith' ? 'the Black Monolith' : 'an old runestone'}` : '';
     el.placeMeta.innerHTML = `
       <div><span>Status</span><b>${s.built ? 'Complete' : Math.round(s.progress * 100) + '% built'}</b></div>
       <div><span>Clan</span><b>${esc(clan.name)}${near}</b></div>
-      <div class="need"><span>Materials delivered</span><div class="need-list">${needs}</div></div>`;
+      <div class="need"><span>${Object.keys(s.needs).length ? 'Materials delivered' : 'Stall'}</span><div class="need-list">${needs}</div></div>`;
     el.placeLocate.onclick = () => { renderer.focusOn(s.x, s.z, 1.9); };
   }
 
@@ -1041,6 +1055,7 @@ function start() {
     el.eraBar.style.width = `${(sum.techs / sum.techTotal) * 100}%`;
     el.eraSub.textContent = sum.techs ? `${sum.techs} of ${sum.techTotal} discoveries · ${sum.structures} structures` : 'Nothing yet discovered';
     updateCrownHud();
+    updateTradeLedger(sim.tradeReport());
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -1128,6 +1143,55 @@ function start() {
     box.className = 'crown-block';
     box.innerHTML = `<span class="eyebrow">The High Crown</span>
       <div class="crown-row"><span class="crown-crest">${CROWN_SVG}</span><div><strong>High King ${esc(king.name)}${kingClan ? ` of the ${esc(kingClan.name)}` : ''}</strong><small>${underRegency ? `Child ruler · Regent <b>${esc(regent.name)}</b>` : 'Crowned above the clans'}<br>${heirLine}</small></div></div>`;
+  }
+
+  function updateTradeLedger(report) {
+    if (!el.tradeLedger || !report) return;
+    const m = report.marketDay;
+    let when;
+    if (m.active) {
+      const left = Math.max(0, Math.ceil(m.endsAt - sim.time));
+      when = `<span class="trade-live">Market day · live</span><em>${left}s left</em>`;
+    } else {
+      const remaining = Math.max(0, m.nextAt - sim.time);
+      const d = Math.floor(remaining / DAY_LENGTH);
+      const h = Math.floor(((remaining % DAY_LENGTH) / DAY_LENGTH) * 24);
+      when = `<span>Next market day</span><em>${d > 0 ? d + 'd ' : ''}${h}h</em>`;
+    }
+    const label = { food: 'grain', iron: 'iron', hide: 'hides' };
+    const fmt = (g, v) => g === 'food' ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
+    const rows = report.clans.map(c => {
+      const chips = [];
+      for (const g of ['food', 'iron', 'hide']) {
+        const s = c.surplus[g] || 0, df = c.deficit[g] || 0;
+        if (s >= (g === 'food' ? 2 : 0.5)) chips.push(`<span class="trade-chip plus">+${fmt(g, s)} ${label[g]}</span>`);
+        else if (df >= (g === 'food' ? 2 : 0.4)) chips.push(`<span class="trade-chip need">needs ${fmt(g, df)} ${label[g]}</span>`);
+      }
+      const flowParts = [];
+      for (const g of ['food', 'iron', 'hide']) {
+        const sent = c.sent[g] || 0, got = c.received[g] || 0;
+        if (sent > 0.05) flowParts.push(`sent ${fmt(g, sent)} ${label[g]}`);
+        if (got > 0.05) flowParts.push(`got ${fmt(g, got)} ${label[g]}`);
+      }
+      const flow = flowParts.length ? `<small class="trade-flow">${flowParts.slice(0, 3).join(' · ')}</small>` : '';
+      return `<div class="trade-clan-row">
+        <i class="clan-swatch" style="--tint:${c.tint}"></i>
+        <div class="trade-clan-info"><strong>${esc(c.name)}</strong><div class="trade-chips">${chips.length ? chips.join('') : '<span class="trade-chip flat">balanced stores</span>'}</div>${flow}</div>
+      </div>`;
+    }).join('');
+    const caravans = report.caravans.length
+      ? report.caravans.map(c => `<div class="trade-road">${esc(c.from)} <b>→</b> ${esc(c.to)} · ${esc(goodsText(c.goods))}</div>`).join('')
+      : '<div class="trade-road quiet">No caravans on the roads</div>';
+    const pacts = report.pacts.length
+      ? report.pacts.map(p => `<span class="trade-pact">${esc(p.a)} ⇄ ${esc(p.b)}</span>`).join('')
+      : '<span class="trade-road quiet">No trade pacts sworn</span>';
+    const history = report.history.slice(0, 2).map(h => `<div class="trade-hist ${h.type}">${esc(h.text)}</div>`).join('');
+    el.tradeLedger.innerHTML = `
+      <div class="trade-head"><span class="eyebrow">Trade &amp; Market</span><span class="trade-when">${when}</span></div>
+      <div class="trade-clans">${rows}</div>
+      <div class="trade-roads"><span class="trade-sub">Caravans</span>${caravans}</div>
+      <div class="trade-roads"><span class="trade-sub">Pacts</span><div class="trade-pacts">${pacts}</div></div>
+      ${history ? `<div class="trade-history">${history}</div>` : ''}`;
   }
 
   function updateChronicle() {

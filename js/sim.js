@@ -254,6 +254,7 @@ export const TECH_ORDER = ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hu
 
 export const STRUCTURES = {
   campfire: { name: 'campfire', needs: { wood: 2, stone: 1 }, radius: 1.8, req: ['fire'], title: 'A Hearth is Built', text: 'The first clan fire crackles inside its ring of stones.', lights: true, warm: 7 },
+  market: { name: 'market stall', needs: { wood: 3, stone: 1 }, radius: 2.3, req: [], title: 'A Market Stall Rises', text: 'A timber counter under a patched awning, where grain, iron and hides change hands.', },
   workshop: { name: 'workshop', needs: { wood: 4, stone: 2 }, radius: 2.6, req: ['tools'], title: 'A Roof Against the Sky', text: 'A lean-to workbench rises: timber posts, a hide awning, and a stone anvil-to-be.', },
   farm: { name: 'farm', needs: { wood: 2, stone: 1 }, radius: 2.5, req: ['farming'], title: 'The First Furrow', text: 'Wooden furrows are cut beside the river and the first grain is pressed into wet earth.', farm: true },
   kiln: { name: 'kiln', needs: { stone: 4, clay: 2, wood: 1 }, radius: 2.2, req: ['pottery'], title: 'Smoke Rises from the Kiln', text: 'A clay dome is stacked over hot coals. It will bake clay, then iron.', lights: true },
@@ -275,6 +276,12 @@ const NAME_EPITHET = ['the Quick', 'the Grey', 'the Wolf', 'the Unbowed', 'the A
 const RUNESTONES = [{ x: -6, z: -5 }, { x: 8, z: 17 }, { x: 22, z: -4 }];
 
 export const WEAPONS = { club: { name: 'Club', bonus: 1.18 }, axe: { name: 'Flint Axe', bonus: 1.55 }, spear: { name: 'Spear', bonus: 1.7 }, sword: { name: 'Iron Blade', bonus: 2.35 } };
+
+export const TRADE_GOODS = ['food', 'iron', 'hide'];
+export const TRADE_LABEL = { food: 'grain', iron: 'iron', hide: 'hides' };
+const MARKET_DURATION = 28;
+const MARKET_INTERVAL = DAY_LENGTH * 2;
+const PACTS_DURATION = 900;
 
 export class AshenSim {
   constructor(seed = 1379) {
@@ -339,6 +346,17 @@ export class AshenSim {
     this.crownSince = null;
     this.crises = [];
     this.crisisSeq = 0;
+
+    this.caravans = [];
+    this.caravanId = 1;
+    this.marketDay = { active: false, startedAt: 0, endsAt: 0, nextAt: DAY_LENGTH * 0.55, nextLaunchAt: 0, count: 0 };
+    this.tradePacts = new Map();
+    this.tradeRecords = new Map();
+    this.tradeRelations = new Map();
+    this.tradeHistory = [];
+    this.tradeBook = new Map();
+    this.tradeT = 0;
+    this.marketT = 0;
 
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
@@ -558,7 +576,36 @@ export class AshenSim {
       }
     }
     this.agentSeq = this.agents.length;
+    for (const clan of this.clans) {
+      if (clan.hidden) continue;
+      clan.marketId = this.placeMarketStall(clan).id;
+    }
     this.assignChiefs(true);
+  }
+
+  placeMarketStall(clan) {
+    const r = this.rand;
+    let spot = null;
+    for (let tries = 0; tries < 90; tries++) {
+      const a = r() * 6.28, rad = 5.6 + r() * 2.6;
+      const x = clan.center[0] + Math.cos(a) * rad, z = clan.center[1] + Math.sin(a) * rad;
+      if (Math.hypot(x, z) > 40 || heightAt(x, z) < 0.5 || isWater(x, z)) continue;
+      if (this.structures.some(s => s.clan === clan.id && Math.hypot(s.x - x, s.z - z) < 4.2)) continue;
+      if (this.resources.some(n => (n.kind === 'tree' || n.kind === 'stone' || n.kind === 'iron' || n.kind === 'clay' || n.kind === 'runestone') && Math.hypot(n.x - x, n.z - z) < 2.4)) continue;
+      spot = { x, z };
+      break;
+    }
+    if (!spot) spot = { x: clan.center[0] + 5, z: clan.center[1] + 2 };
+    const s = {
+      id: this.structureId++, type: 'market', clan: clan.id, x: spot.x, z: spot.z, y: groundHeight(spot.x, spot.z),
+      needs: {}, have: {}, built: true, progress: 1, version: 1, createdAt: this.time, workers: new Set(), near: null,
+    };
+    this.structures.push(s);
+    return s;
+  }
+
+  clanMarket(clanId) {
+    return this.structures.find(s => s.clan === clanId && s.type === 'market' && s.built) || null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1117,11 +1164,12 @@ export class AshenSim {
     const hasGearMats = (this.knows.has('tools') && inv.wood >= 1 && inv.stone >= 1 && (!agent.weapon || weapon < 1.5)) || (this.knows.has('hunting') && inv.hide >= 1 && !agent.cloak) || (this.knows.has('forging') && inv.iron >= 2);
     const runeNear = this.nearestRune(agent, 7) != null;
     const aggr = (agent.genome.aggression + (agent.clan === 'outlaw' ? 0.25 : 0) + (this.feuds.size ? 0.15 : 0)) * (agent.age < 16 ? 0.5 : 1);
+    const marketPull = this.marketDay.active && agent.clan !== 'outlaw' ? 0.62 : 0;
     return [
       hungry * 1.35 + (inv.food < 1 ? 0.45 : 0) + (s.food ? 0.42 : 0) + 0.14 + (agent.hunger > 70 ? 0.35 : 0), // forage
       (siteMissingGather ? 0.4 : 0) + (site && site.type === 'campfire' ? 0.3 : 0) + (missingMats ? 0.62 : 0) + (agent.greed / 100) * 0.2 + (hasSiteMats ? 0.24 : 0) + 0.1, // gather
       cold * 0.52 + tired * 0.34 + (1 - agent.health / 100) * 0.24 + (nearFire ? 0.5 : 0.04) + (hasFireOwn && !nearFire ? 0.12 : 0) - (hungry > 0.62 ? 0.45 : 0) + sick * 0.15, // rest
-      (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0), // socialize
+      (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0) + marketPull, // socialize
       (site ? 0.86 : 0) + (hasSiteMats ? 0.6 : 0) + (siteNeed && inv.wood + inv.stone + inv.iron + inv.clay > 0 ? 0.28 : 0) + (agent.loyalty / 100 * 0.08) + (cold > 0.35 && site ? 0.12 : 0) + (site && site.type === 'campfire' ? 0.75 : 0), // build
       craftChance * 0.82 + (hasGearMats ? 0.3 : 0) + agent.genome.curiosity * 0.2 + (nearFire ? 0.08 : 0) + 0.06, // craft
       aggr * 0.62 + agent.dominance / 100 * 0.26 + (s.threat ? 0.45 : 0) + (agent.weapon ? 0.22 : 0) + (hungry > 0.55 ? 0.16 : 0) + (this.knows.has('tools') ? 0.1 : 0), // attack
@@ -1209,6 +1257,10 @@ export class AshenSim {
         break;
       }
       case 'socialize': {
+        if (this.marketDay.active && agent.clan !== 'outlaw' && this.rand() < 0.74) {
+          const market = this.nearestStructure(agent, ['market'], 70, agent.clan);
+          if (market) { agent.target = market; agent.targetKey = 'structure'; break; }
+        }
         let partner = s.mate || this.nearestClanmate(agent, 22, false);
         if (!partner && agent.clan === 'outlaw') partner = this.nearestClanmate(agent, 30, false); // outlaws socialize with any outlaw
         if (partner) { agent.target = partner; agent.targetKey = 'agent'; }
@@ -1337,6 +1389,7 @@ export class AshenSim {
     this.updateAnimals(dt);
     this.updateAgents(dt);
     this.updateClans(dt);
+    this.updateTrade(dt);
     this.updateCrises(dt);
     this.updatePlague(dt);
     this.updateBones(dt);
@@ -1690,6 +1743,16 @@ export class AshenSim {
             this.socialInteraction(a, a.target, dt);
             if (a.thinkTimer > 0.3 && !(a.target.sex !== a.sex && a.target.age > 16 && a.age > 16)) a.thinkTimer = 0.3;
           }
+        } else if (a.targetKey === 'structure' && a.target && a.target.type === 'market') {
+          // market-day gathering at the clan stall
+          if (d > 2.5) this.moveToward(a, dest.x, dest.z, speed * 0.94, dt);
+          else {
+            a.facing = Math.atan2(dx, dz); a.working = 0.42;
+            this.addReward(a, dt * 0.3);
+            this.socialProximity(a, dt);
+            if (this.rand() < dt * 0.5) this.danceId = a.id;
+            if (a.thinkTimer > 0.55) a.thinkTimer = 0.55;
+          }
         } else if (a.targetKey === 'resource' && a.target) {
           // ritual at a runestone
           if (d > 2.0) this.moveToward(a, dest.x, dest.z, speed * 0.92, dt);
@@ -2013,6 +2076,326 @@ export class AshenSim {
       this.updateFeuds();
       this.refreshTitles();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Trade caravans, surplus ledger and market days
+  // ---------------------------------------------------------------------------
+
+  hasTradePact(a, b) {
+    const p = this.tradePacts.get([a, b].sort().join('|'));
+    return !!p && p.until > this.time;
+  }
+
+  relationOf(a, b) {
+    return this.tradeRelations.get([a, b].sort().join('|')) ?? 50;
+  }
+
+  adjustRelation(a, b, delta) {
+    if (!a || !b || a === b) return;
+    const key = [a, b].sort().join('|');
+    this.tradeRelations.set(key, clamp(this.relationOf(a, b) + delta, 0, 100));
+  }
+
+  formTradePact(a, b) {
+    const key = [a, b].sort().join('|');
+    const existing = this.tradePacts.get(key);
+    if (existing && existing.until > this.time) { existing.until = this.time + PACTS_DURATION; return; }
+    this.tradePacts.set(key, { since: this.time, until: this.time + PACTS_DURATION });
+    const ca = this.clanMap[a], cb = this.clanMap[b];
+    if (!ca || !cb) return;
+    this.log('A Trade Pact Is Sworn', `${ca.name} and the ${cb.name} bind themselves to open stalls and safe roads. Pack-mules shall pass between them, and old quarrels are set aside while the pact holds.`, 'trade', true);
+  }
+
+  refreshTradeBook() {
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden);
+    const stock = new Map();
+    const totals = { food: 0, iron: 0, hide: 0 };
+    let totalPop = 0;
+    for (const c of clans) {
+      const st = { food: 0, iron: 0, hide: 0 };
+      for (const a of this.agents) {
+        if (a.dead || a.clan !== c.id) continue;
+        st.food += a.inv.food; st.iron += a.inv.iron; st.hide += a.inv.hide;
+      }
+      stock.set(c.id, st);
+      totals.food += st.food; totals.iron += st.iron; totals.hide += st.hide;
+      totalPop += c.pop;
+    }
+    const baseNeed = { food: 5, iron: 0.45, hide: 0.35 };
+    for (const c of clans) {
+      const st = stock.get(c.id);
+      const pop = Math.max(1, c.pop);
+      const prev = this.tradeBook.get(c.id) || {};
+      const blank = () => ({ food: 0, iron: 0, hide: 0 });
+      const entry = {
+        sent: prev.sent || blank(), received: prev.received || blank(), lost: prev.lost || blank(),
+        stock: {}, need: {}, surplus: {}, deficit: {}, updatedAt: this.time,
+      };
+      for (const g of TRADE_GOODS) {
+        const avg = totalPop > 0 ? totals[g] / totalPop : 0;
+        const target = Math.max(baseNeed[g], avg * 0.8);
+        entry.stock[g] = st[g];
+        entry.need[g] = target * pop;
+        entry.surplus[g] = Math.max(0, st[g] - entry.need[g]);
+        entry.deficit[g] = Math.max(0, entry.need[g] - st[g]);
+      }
+      this.tradeBook.set(c.id, entry);
+    }
+  }
+
+  takeGoodFromClan(clanId, good, want) {
+    let taken = 0;
+    const holders = this.agents.filter(a => !a.dead && a.clan === clanId && a.inv[good] > 0.05).sort((a, b) => b.inv[good] - a.inv[good]);
+    for (const a of holders) {
+      if (taken >= want - 1e-6) break;
+      const reserve = good === 'food' ? Math.min(a.inv.food, 1.2) : 0;
+      const avail = Math.max(0, a.inv[good] - reserve);
+      const t = Math.min(avail, want - taken);
+      if (t > 0.001) { a.inv[good] -= t; taken += t; }
+    }
+    return taken;
+  }
+
+  giveGoodToClan(clanId, goods) {
+    const targets = this.agents.filter(a => !a.dead && a.clan === clanId);
+    if (!targets.length) return;
+    for (const g of TRADE_GOODS) {
+      const qty = goods[g] || 0;
+      if (qty <= 0.001) continue;
+      const share = qty / targets.length;
+      for (const a of targets) a.inv[g] = Math.min(g === 'food' ? 999 : 60, a.inv[g] + share);
+    }
+  }
+
+  openMarketDay() {
+    const m = this.marketDay;
+    m.active = true; m.startedAt = this.time; m.endsAt = this.time + MARKET_DURATION;
+    m.nextAt = this.time + MARKET_INTERVAL; m.nextLaunchAt = this.time + 1.5; m.count++;
+    const first = this.first('first_market_day', () => this.log('Market Day', 'Drums and hawkers call the kin-bands to their stalls. Awning cloth snaps in the wind, pack-mules are loaded with grain, iron and hides, and the valley’s paths fill with trade.', 'trade', true));
+    if (!first) this.log('Market Day', 'The stalls open again. Surplus grain, iron and hides are heaped on the counters, and caravans are readied for clans whose stores run thin.', 'trade');
+    this.refreshTradeBook();
+    this.launchCaravans();
+  }
+
+  launchCaravans() {
+    if (this.caravans.length >= 6) return;
+    this.refreshTradeBook();
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && c.pop > 0);
+    const minimums = { food: 6, iron: 1.5, hide: 1 };
+    const caps = { food: 16, iron: 4, hide: 3 };
+    for (const donor of clans) {
+      if (this.caravans.length >= 6) break;
+      const out = this.caravans.filter(c => c.from === donor.id).length;
+      if (out >= 2) continue;
+      const book = this.tradeBook.get(donor.id);
+      if (!book) continue;
+      const shippable = TRADE_GOODS.filter(g => book.surplus[g] >= minimums[g]);
+      if (!shippable.length) continue;
+      let best = null, bestScore = 0;
+      for (const rec of clans) {
+        if (rec.id === donor.id) continue;
+        const key = [donor.id, rec.id].sort().join('|');
+        if (this.feuds.has(key) && !this.hasTradePact(donor.id, rec.id)) continue;
+        if (this.caravans.some(c => c.from === donor.id && c.to === rec.id)) continue;
+        const rb = this.tradeBook.get(rec.id);
+        if (!rb) continue;
+        let score = 0;
+        for (const g of shippable) if (rb.deficit[g] > 0.25) score += Math.min(rb.deficit[g], caps[g]);
+        if (score > bestScore) { bestScore = score; best = rec; }
+      }
+      if (!best) continue;
+      const rb = this.tradeBook.get(best.id);
+      const goods = {};
+      for (const g of shippable) {
+        if (rb.deficit[g] <= 0.25) continue;
+        const qty = Math.min(book.surplus[g], rb.deficit[g], caps[g]);
+        if (qty < (g === 'food' ? 2 : 0.5)) continue;
+        const taken = this.takeGoodFromClan(donor.id, g, qty);
+        if (taken > 0.05) goods[g] = taken;
+      }
+      if (!Object.keys(goods).length) { this.refreshTradeBook(); continue; }
+      for (const g of Object.keys(goods)) book.sent[g] = (book.sent[g] || 0) + goods[g];
+      this.spawnCaravan(donor, best, goods);
+      this.refreshTradeBook();
+    }
+  }
+
+  spawnCaravan(donor, receiver, goods) {
+    const fromStall = this.clanMarket(donor.id);
+    const toStall = this.clanMarket(receiver.id);
+    const start = fromStall ? { x: fromStall.x, z: fromStall.z } : { x: donor.center[0], z: donor.center[1] };
+    const end = toStall ? { x: toStall.x, z: toStall.z } : { x: receiver.center[0], z: receiver.center[1] };
+    const dx = end.x - start.x, dz = end.z - start.z, len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len, nz = dx / len;
+    const wave = (this.rand() < 0.5 ? -1 : 1) * (2.2 + this.rand() * 2);
+    const p1 = { x: start.x + dx * 0.3 + nx * wave, z: start.z + dz * 0.3 + nz * wave };
+    const p2 = { x: start.x + dx * 0.68 + nx * wave * 0.75, z: start.z + dz * 0.68 + nz * wave * 0.75 };
+    for (const p of [start, p1, p2, end]) {
+      const d = Math.hypot(p.x, p.z);
+      if (d > 40) { p.x = (p.x / d) * 40; p.z = (p.z / d) * 40; }
+    }
+    const c = {
+      id: this.caravanId++, from: donor.id, to: receiver.id, goods,
+      x: start.x, z: start.z, y: groundHeight(start.x, start.z),
+      path: [start, p1, p2, end], seg: 1, speed: 1.55 + this.rand() * 0.3,
+      facing: Math.atan2(dx, dz), walkPhase: 0, createdAt: this.time, checkT: 0,
+    };
+    this.caravans.push(c);
+    const first = this.first('first_caravan', () => this.log('The First Caravan', `Pack-mules of the ${donor.name}, laden with ${tradeGoodsText(goods)}, set out along the valley path for the ${receiver.name} stalls. Their bells can be heard long before the cart crests the rise.`, 'trade', true));
+    if (!first) this.log('A Caravan Sets Out', `Mules of the ${donor.name} leave the stalls bound for the ${receiver.name}, carrying ${tradeGoodsText(goods)}.`, 'trade');
+    return c;
+  }
+
+  updateTrade(dt) {
+    const m = this.marketDay;
+    if (!m.active && this.time >= m.nextAt) this.openMarketDay();
+    else if (m.active) {
+      if (this.time >= m.endsAt) {
+        m.active = false;
+      } else if (this.time >= m.nextLaunchAt) {
+        m.nextLaunchAt = this.time + 6;
+        this.launchCaravans();
+      }
+    }
+    this.tradeT -= dt;
+    if (this.tradeT <= 0) { this.tradeT = 1.5; this.refreshTradeBook(); }
+    this.marketT -= dt;
+    if (m.active && this.marketT <= 0) {
+      this.marketT = 0.5;
+      for (const a of this.agents) {
+        if (a.dead || a.clan === 'outlaw') continue;
+        const market = this.clanMarket(a.clan);
+        if (!market) continue;
+        if ((a.x - market.x) ** 2 + (a.z - market.z) ** 2 < 32) {
+          a.loyalty = Math.min(100, a.loyalty + 0.25);
+          this.addReward(a, 0.18);
+        }
+      }
+    }
+    this.updateCaravans(dt);
+  }
+
+  updateCaravans(dt) {
+    for (let i = this.caravans.length - 1; i >= 0; i--) {
+      const c = this.caravans[i];
+      const target = c.path[c.seg];
+      if (!target) { this.caravans.splice(i, 1); continue; }
+      const dx = target.x - c.x, dz = target.z - c.z, d = Math.hypot(dx, dz);
+      const step = c.speed * dt * (this.env.mud > 0.4 ? 0.86 : 1);
+      if (d > 0.001) {
+        c.facing = Math.atan2(dx, dz);
+        const move = Math.min(d, step);
+        c.x += (dx / d) * move; c.z += (dz / d) * move;
+        c.walkPhase += move * 2.4;
+      }
+      if (c.seg >= c.path.length - 1 && d <= Math.max(step, 0.05)) {
+        this.arriveCaravan(c, i);
+        continue;
+      }
+      if (d <= Math.max(step, 0.02)) c.seg++;
+      c.y = groundHeight(c.x, c.z);
+      c.checkT -= dt;
+      if (c.checkT <= 0) {
+        c.checkT = 0.4;
+        const robber = this.findCaravanRobber(c);
+        if (robber && this.rand() < (robber.clan === 'outlaw' ? 0.42 : 0.32)) {
+          this.robCaravan(c, robber, i);
+        }
+      }
+    }
+  }
+
+  findCaravanRobber(c) {
+    let best = null, bestD = 2.7 * 2.7;
+    for (const a of this.agents) {
+      if (a.dead || a.age < 14) continue;
+      if (a.clan === c.from || a.clan === c.to) continue;
+      let hostile = a.clan === 'outlaw';
+      if (!hostile) {
+        hostile = this.feuds.has([a.clan, c.from].sort().join('|')) || this.feuds.has([a.clan, c.to].sort().join('|'));
+      }
+      if (!hostile) continue;
+      const d = (a.x - c.x) ** 2 + (a.z - c.z) ** 2;
+      if (d < bestD) { bestD = d; best = a; }
+    }
+    return best;
+  }
+
+  robCaravan(c, robber, idx) {
+    const stolen = {};
+    for (const g of Object.keys(c.goods)) {
+      const qty = c.goods[g];
+      const keep = qty * 0.35;
+      const take = Math.max(0, qty - keep);
+      if (take <= 0.01) continue;
+      robber.inv[g] = Math.min(g === 'food' ? 999 : 60, robber.inv[g] + take);
+      stolen[g] = take;
+    }
+    this.caravans.splice(idx, 1);
+    this.addReward(robber, 1.6);
+    const fromClan = this.clanMap[c.from], toClan = this.clanMap[c.to], robberClan = this.clanMap[robber.clan];
+    const book = this.tradeBook.get(c.from);
+    if (book) { book.lost = book.lost || { food: 0, iron: 0, hide: 0 }; for (const g of Object.keys(stolen)) book.lost[g] = (book.lost[g] || 0) + stolen[g]; }
+    if (robber.clan !== 'outlaw') {
+      this.adjustRelation(c.from, robber.clan, -14);
+      this.adjustRelation(c.to, robber.clan, -8);
+    }
+    const who = robber.clan === 'outlaw' ? `${robber.name} and the outlaws of the dark wood` : `${robber.name} of the ${robberClan ? robberClan.name : 'rival band'}`;
+    const text = `${who} fall upon the ${fromClan ? fromClan.name : 'clan'} pack-train bound for the ${toClan ? toClan.name : 'next camp'}, seizing ${tradeGoodsText(stolen)}. The rest is scattered in the mud.`;
+    this.tradeHistory.unshift({ time: this.time, type: 'raid', text: `Caravan robbed: ${tradeGoodsText(stolen)} taken by ${robber.clan === 'outlaw' ? 'outlaws' : (robberClan ? robberClan.name : 'rivals')}.` });
+    if (this.tradeHistory.length > 8) this.tradeHistory.length = 8;
+    this.first('first_caravan_robbed', () => this.log('A Caravan Is Plundered', text, 'raid', true)) || this.log('A Caravan Is Plundered', text, 'raid');
+  }
+
+  arriveCaravan(c, idx) {
+    this.caravans.splice(idx, 1);
+    const fromClan = this.clanMap[c.from], toClan = this.clanMap[c.to];
+    if (!fromClan || !toClan) return;
+    this.giveGoodToClan(c.to, c.goods);
+    const book = this.tradeBook.get(c.to);
+    if (book) { book.received = book.received || { food: 0, iron: 0, hide: 0 }; for (const g of Object.keys(c.goods)) book.received[g] = (book.received[g] || 0) + c.goods[g]; }
+    this.adjustRelation(c.from, c.to, 10);
+    const key = [c.from, c.to].sort().join('|');
+    const rec = this.tradeRecords.get(key) || { trades: 0, since: this.time, lastAt: 0 };
+    rec.trades++; rec.lastAt = this.time;
+    this.tradeRecords.set(key, rec);
+    const rel = this.relationOf(c.from, c.to);
+    if (!this.hasTradePact(c.from, c.to) && (rec.trades >= 2 || rel >= 72)) this.formTradePact(c.from, c.to);
+    else if (this.hasTradePact(c.from, c.to)) { const p = this.tradePacts.get(key); if (p) p.until = Math.max(p.until, this.time + PACTS_DURATION); }
+    this.tradeHistory.unshift({ time: this.time, type: 'trade', text: `${toClan.name} receives ${tradeGoodsText(c.goods)} from the ${fromClan.name}.` });
+    if (this.tradeHistory.length > 8) this.tradeHistory.length = 8;
+    const text = `Pack-mules from the ${fromClan.name} reach the ${toClan.name} stalls with ${tradeGoodsText(c.goods)}. Hands unload the cart, the ledger is marked, and the two bands part on friendlier terms.`;
+    this.first('first_caravan', () => this.log('The First Caravan', text, 'trade', true)) || this.log('Caravan Arrives', text, 'trade');
+  }
+
+  tradeReport() {
+    const nameOf = id => this.clanMap[id]?.name || id;
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden).map(c => {
+      const b = this.tradeBook.get(c.id);
+      return {
+        id: c.id, name: c.name, tint: c.tint, pop: c.pop,
+        hasMarket: !!this.clanMarket(c.id),
+        stock: b ? b.stock : { food: 0, iron: 0, hide: 0 },
+        surplus: b ? b.surplus : { food: 0, iron: 0, hide: 0 },
+        deficit: b ? b.deficit : { food: 0, iron: 0, hide: 0 },
+        sent: b ? b.sent : { food: 0, iron: 0, hide: 0 },
+        received: b ? b.received : { food: 0, iron: 0, hide: 0 },
+      };
+    });
+    const pacts = [];
+    for (const [key, p] of this.tradePacts) {
+      if (p.until <= this.time) continue;
+      const [a, b] = key.split('|');
+      pacts.push({ a: nameOf(a), b: nameOf(b), until: p.until });
+    }
+    return {
+      marketDay: { active: this.marketDay.active, endsAt: this.marketDay.endsAt, nextAt: this.marketDay.nextAt, count: this.marketDay.count },
+      clans,
+      caravans: this.caravans.map(c => ({ id: c.id, from: nameOf(c.from), to: nameOf(c.to), goods: c.goods })),
+      pacts,
+      history: this.tradeHistory.slice(0, 4),
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -2675,6 +3058,7 @@ export class AshenSim {
     for (let i = 0; i < clans.length; i++) for (let j = i + 1; j < clans.length; j++) {
       const a = clans[i], b = clans[j], key = [a.id, b.id].sort().join('|');
       if (this.feuds.has(key)) continue;
+      if (this.hasTradePact(a.id, b.id)) continue;
       const leaders = [this.agent(a.leaderId), this.agent(b.leaderId)];
       if (!leaders[0] || !leaders[1]) continue;
       const aggr = (leaders[0].genome.aggression + leaders[1].genome.aggression) * 0.5;
@@ -2909,8 +3293,21 @@ export class AshenSim {
   relationLabel(a, b) {
     if (a === b) return 'Kin';
     if (a === 'outlaw' || b === 'outlaw') return 'Outlaw';
+    if (this.hasTradePact(a, b)) return 'Trade Pact';
     return this.feuds.has([a, b].sort().join('|')) ? 'Feud' : 'Neutral';
   }
 }
 
 function dtSafe(v) { return v; }
+
+function tradeGoodsText(goods) {
+  const parts = [];
+  for (const g of TRADE_GOODS) {
+    const qty = goods[g] || 0;
+    if (qty < 0.05) continue;
+    const rounded = g === 'food' ? Math.round(qty) : Math.round(qty * 10) / 10;
+    if (rounded <= 0) continue;
+    parts.push(`${rounded} ${TRADE_LABEL[g]}`);
+  }
+  return parts.join(', ') || 'a light load';
+}
