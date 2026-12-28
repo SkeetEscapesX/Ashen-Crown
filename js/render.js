@@ -118,6 +118,9 @@ export class AshenRenderer {
     this.caravanViews = new Map();
     this.monolithViews = new Map();
     this.selected = null;
+    this.selectionIds = new Set();
+    this.boxSelectMode = false;
+    this.selectBoxEl = null;
     this.followId = null;
     this.clock = 0;
     this.lastTime = performance.now();
@@ -516,6 +519,32 @@ export class AshenRenderer {
     this.ghost = ghost;
     // fire particle sprites / selection aura pools
     this.flameMeshes = [];
+    // multi-unit selection rings and floating health bars
+    this.selectionRings = [];
+    const selRingGeo = new THREE.RingGeometry(0.46, 0.58, 22);
+    selRingGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 36; i++) {
+      const ring = new THREE.Mesh(selRingGeo, new THREE.MeshBasicMaterial({ color: 0xf5ce72, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false }));
+      ring.visible = false; ring.renderOrder = 7; this.scene.add(ring);
+      this.selectionRings.push(ring);
+    }
+    this.healthBars = [];
+    for (let i = 0; i < 36; i++) {
+      const g = new THREE.Group();
+      const bg = new THREE.Mesh(new THREE.PlaneGeometry(1.14, 0.16), new THREE.MeshBasicMaterial({ color: 0x090c11, transparent: true, opacity: 0.88, depthTest: false, depthWrite: false }));
+      const fill = new THREE.Mesh(new THREE.PlaneGeometry(1.04, 0.1), new THREE.MeshBasicMaterial({ color: 0x8fc46f, depthTest: false, depthWrite: false }));
+      fill.position.z = 0.003;
+      bg.renderOrder = 9; fill.renderOrder = 10;
+      g.add(bg, fill); g.visible = false;
+      this.scene.add(g);
+      this.healthBars.push({ group: g, fill, bg });
+    }
+    // drag-selection rectangle overlay
+    const box = document.createElement('div');
+    box.className = 'select-box';
+    box.hidden = true;
+    document.body.appendChild(box);
+    this.selectBoxEl = box;
   }
 
   initWeather() {
@@ -1093,16 +1122,10 @@ export class AshenRenderer {
         w.visible = a.weapon === k;
       }
     }
-    // update selection marker
+    // update selection marker (unit selections use the ring & health bar pools)
     if (this.selected) {
       if (this.selected.type === 'agent') {
-        const a = sim.agent(this.selected.id);
-        if (a && !a.dead) {
-          this.marker.visible = true;
-          this.marker.position.set(a.x, a.y + 0.04, a.z);
-          this.marker.scale.setScalar(0.95 + Math.sin(t * 4) * 0.08);
-          this.marker.material.color.set(a.clan === 'outlaw' ? 0x9a8fb5 : 0xf5ce72);
-        } else this.marker.visible = false;
+        this.marker.visible = false;
       } else if (this.selected.type === 'structure') {
         const s = sim.structures.find(s => s.id === this.selected.id);
         if (s) { this.marker.visible = true; this.marker.position.set(s.x, groundHeight(s.x, s.z) + 0.05, s.z); this.marker.scale.setScalar(1.6 + Math.sin(t * 4) * 0.1); this.marker.material.color.set(0xf5ce72); }
@@ -1113,6 +1136,38 @@ export class AshenRenderer {
         else this.marker.visible = false;
       } else this.marker.visible = false;
     } else this.marker.visible = false;
+  }
+
+  syncSelectionVisuals() {
+    const sim = this.sim;
+    let ringI = 0, barI = 0;
+    if (this.selectionIds && this.selectionIds.size) {
+      for (const id of this.selectionIds) {
+        const a = sim.agent(id);
+        if (!a || a.dead) continue;
+        const sc = (a.genome.height * 0.22 + 0.88) * (a.age < 16 ? 0.78 : 1);
+        if (ringI < this.selectionRings.length) {
+          const ring = this.selectionRings[ringI++];
+          ring.visible = true;
+          ring.position.set(a.x, a.y + 0.045, a.z);
+          ring.scale.setScalar(sc * (0.95 + Math.sin(this.clock * 4 + a.id) * 0.06));
+          const royal = a.dignity && (a.dignity.highKing || a.dignity.chief);
+          ring.material.color.set(royal ? 0xffd166 : a.clan === 'outlaw' ? 0xb68cff : 0xf5ce72);
+        }
+        if (barI < this.healthBars.length) {
+          const bar = this.healthBars[barI++];
+          bar.group.visible = true;
+          bar.group.position.set(a.x, a.y + 2.15 * sc + 0.28, a.z);
+          bar.group.quaternion.copy(this.camera.quaternion);
+          const frac = Math.max(0, Math.min(1, a.health / a.maxHealth));
+          bar.fill.scale.x = Math.max(0.001, frac);
+          bar.fill.position.x = -0.52 * (1 - frac);
+          bar.fill.material.color.set(frac > 0.55 ? 0x8fc46f : frac > 0.28 ? 0xe0b35a : 0xd8624f);
+        }
+      }
+    }
+    for (let i = ringI; i < this.selectionRings.length; i++) this.selectionRings[i].visible = false;
+    for (let i = barI; i < this.healthBars.length; i++) this.healthBars[i].group.visible = false;
   }
 
   syncAnimals() {
@@ -1355,20 +1410,50 @@ export class AshenRenderer {
     return { type: null };
   }
 
+  updateSelectBox(x1, y1, x2, y2) {
+    const el = this.selectBoxEl;
+    if (!el) return;
+    const left = Math.min(x1, x2), top = Math.min(y1, y2);
+    el.hidden = false;
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    el.style.width = Math.abs(x2 - x1) + 'px';
+    el.style.height = Math.abs(y2 - y1) + 'px';
+  }
+
+  hideSelectBox() {
+    if (this.selectBoxEl) this.selectBoxEl.hidden = true;
+  }
+
+  agentsInBox(x1, y1, x2, y2) {
+    const left = Math.min(x1, x2), right = Math.max(x1, x2);
+    const top = Math.min(y1, y2), bottom = Math.max(y1, y2);
+    const out = [];
+    for (const a of this.sim.agents) {
+      if (a.dead) continue;
+      const p = this.projectPoint(a.x, a.y + 0.8, a.z);
+      if (p.x >= left && p.x <= right && p.y >= top && p.y <= bottom) out.push(a.id);
+    }
+    return out;
+  }
+
   bindControls() {
     const c = this.canvas;
     c.style.touchAction = 'none';
     c.addEventListener('contextmenu', e => e.preventDefault());
     c.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1 && e.button !== 2) return;
       if (e.cancelable) e.preventDefault();
       try { c.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or already released */ }
-      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, start: performance.now(), g: this.groundPoint(e.clientX, e.clientY) });
+      const selectDrag = e.button === 0 && (e.pointerType === 'mouse' || this.boxSelectMode);
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, start: performance.now(), g: this.groundPoint(e.clientX, e.clientY), button: e.button, selectDrag });
       if (this.pointers.size === 1) {
         this.gestureMoved = false;
         this.pinchStart = 0;
       } else if (this.pointers.size === 2) {
         this.gestureMoved = true;
+        this.hideSelectBox();
+        for (const q of this.pointers.values()) q.selectDrag = false;
         const pts = [...this.pointers.values()];
         this.pinchStart = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         this.pinchZoom = this.zoomGoal;
@@ -1388,8 +1473,12 @@ export class AshenRenderer {
       if (e.cancelable) e.preventDefault();
       p.x = e.clientX; p.y = e.clientY;
       if (this.pointers.size === 1) {
-        const pg = this.groundPoint(e.clientX, e.clientY);
         if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 5) this.gestureMoved = true;
+        if (p.selectDrag) {
+          if (this.gestureMoved) this.updateSelectBox(p.sx, p.sy, e.clientX, e.clientY);
+          return;
+        }
+        const pg = this.groundPoint(e.clientX, e.clientY);
         if (this.gestureMoved) {
           this.targetGoal.x = clamp(this.targetGoal.x - (pg.x - p.g.x), -38, 38);
           this.targetGoal.z = clamp(this.targetGoal.z - (pg.z - p.g.z), -38, 38);
@@ -1422,6 +1511,7 @@ export class AshenRenderer {
       const moved = this.gestureMoved;
       const elapsed = performance.now() - p.start;
       this.pointers.delete(e.pointerId);
+      if (wasSingle) this.hideSelectBox();
       if (this.pointers.size < 2) this.pinchStart = 0;
       if (this.pointers.size === 1) {
         // a pinch left one finger down: anchor it so dragging continues without a jump
@@ -1430,17 +1520,25 @@ export class AshenRenderer {
         rest.sx = rest.x; rest.sy = rest.y;
         this.gestureMoved = true;
       }
+      if (wasSingle && p.selectDrag && e.type === 'pointerup' && (Math.abs(e.clientX - p.sx) > 6 || Math.abs(e.clientY - p.sy) > 6)) {
+        const ids = this.agentsInBox(p.sx, p.sy, e.clientX, e.clientY);
+        if (this.boxSelectMode) this.boxSelectMode = false;
+        if (this.callbacks.onBoxSelect) this.callbacks.onBoxSelect(ids, e.shiftKey === true);
+        return;
+      }
       if (wasSingle && e.type === 'pointerup' && !moved && elapsed < 650) {
         if (this.placement) {
           const gp = this.groundPoint(e.clientX, e.clientY);
           if (this.callbacks.onPlace) this.callbacks.onPlace(gp.x, gp.z);
           return;
         }
+        const gp = this.groundPoint(e.clientX, e.clientY);
         const hit = this.pickAt(e.clientX, e.clientY);
-        if (hit.type === null) {
-          const gp = this.groundPoint(e.clientX, e.clientY);
-          if (this.callbacks.onPick) this.callbacks.onPick(null, gp);
-        } else if (this.callbacks.onPick) this.callbacks.onPick(hit);
+        if (p.button === 2 && e.pointerType === 'mouse') {
+          if (this.callbacks.onCommand) this.callbacks.onCommand(hit, gp);
+          return;
+        }
+        if (this.callbacks.onPick) this.callbacks.onPick(hit.type === null ? null : hit, gp, e.shiftKey === true);
       }
     };
     c.addEventListener('pointerup', up);
@@ -1459,6 +1557,16 @@ export class AshenRenderer {
     this.placement = kind;
     this.ghost.visible = kind === 'monolith';
     this.canvas.style.cursor = kind ? 'crosshair' : 'grab';
+  }
+
+  setSelection(ids) {
+    this.selectionIds = new Set(ids || []);
+  }
+
+  setBoxSelect(on) {
+    this.boxSelectMode = !!on;
+    this.hideSelectBox();
+    this.canvas.style.cursor = on ? 'crosshair' : (this.placement ? 'crosshair' : 'grab');
   }
 
   setSelected(target) {
@@ -1515,6 +1623,7 @@ export class AshenRenderer {
 
     this.syncStructures();
     this.syncAgents(dt);
+    this.syncSelectionVisuals();
     this.syncAnimals();
     this.syncCaravans();
     this.syncDecals();

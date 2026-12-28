@@ -44,6 +44,7 @@
   </div>
 
   <div class="top-actions">
+    <button type="button" class="hud-btn icon-only m-only" id="boxSelectBtn" title="Box select: drag a rectangle to select a group" aria-label="Box select" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray="3 2.4"/></svg></button>
     <button type="button" class="hud-btn" id="toggleRealm" aria-pressed="false" aria-label="Toggle realm overview">Realm</button>
     <button type="button" class="hud-btn" id="toggleChronicle" aria-pressed="false" aria-label="Toggle royal chronicle">Chronicle</button>
     <button type="button" class="hud-btn icon-only" id="resetCam" title="Reset view" aria-label="Reset view">
@@ -106,6 +107,39 @@
     <span>Lightning</span><i class="cool"></i>
   </button>
 </nav>
+
+<div class="rts-dock" id="rtsDock" hidden aria-label="Selected units and command card">
+  <div class="rts-top">
+    <div class="rts-units" id="rtsUnits"></div>
+    <button type="button" class="rts-close" id="rtsClose" aria-label="Clear selection">×</button>
+  </div>
+  <div class="rts-card" id="rtsCard" role="group" aria-label="Command card">
+    <button type="button" class="rts-cmd" data-command="move" title="Move: right-click ground, or tap Move then tap ground">
+      <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="m12 3 2.6 2.6M12 3 9.4 5.6M12 21l2.6-2.6M12 21l-2.6-2.6M3 12l2.6-2.6M3 12l2.6 2.6M21 12l-2.6-2.6M21 12l-2.6 2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      <span>Move</span>
+    </button>
+    <button type="button" class="rts-cmd" data-command="gather" title="Gather: tap a resource, or tap Gather then tap a tree, rock, ore, clay or crop">
+      <svg viewBox="0 0 24 24"><path d="M5 20c3-6 7-9 12-10M8 15l-2-5M12 11l1-5M15 9l4-1M4 20h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Gather</span>
+    </button>
+    <button type="button" class="rts-cmd" data-command="build" title="Build: help a construction site (right-click it, or tap Build then tap a site)">
+      <svg viewBox="0 0 24 24"><path d="m5 19 9-9M13 5l6 6M14.5 3.5 20.5 9.5M4 20l2-2M9 9l2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Build</span>
+    </button>
+    <button type="button" class="rts-cmd" data-command="attack" title="Attack: tap an enemy or right-click a rival, or tap Attack then tap a target or ground to attack-move">
+      <svg viewBox="0 0 24 24"><path d="M4 20 20 4M14 4h6v6M20 20 4 4M10 4H4v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Attack</span>
+    </button>
+    <button type="button" class="rts-cmd" data-command="stop" title="Stop: cancel orders and return to autonomous life">
+      <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      <span>Stop</span>
+    </button>
+  </div>
+  <div class="rts-groups-row">
+    <span class="rts-groups-label">Groups</span>
+    <div class="rts-groups" id="rtsGroups" aria-label="Control groups"></div>
+  </div>
+</div>
 
 <div class="hint" id="hint">Drag to pan <b>·</b> Scroll or pinch to zoom <b>·</b> Tap a soul, structure or standing stone</div>
 <div class="toast" id="toast" hidden></div>

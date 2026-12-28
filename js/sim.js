@@ -543,7 +543,7 @@ export class AshenSim {
       knows: new Set(), discoveries: [], kills: 0, scars: 0, ritualCount: 0, tributes: 0,
       title: '', deadTitle: '', cult: null, outlawT: 0,
       dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
-      action: 'idle', target: null, targetPoint: null, targetKey: null,
+      action: 'idle', target: null, targetPoint: null, targetKey: null, order: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
       pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
       dead: false, deathCause: '', diedAt: 0, infection: 0, immune: 0, sickT: 0,
@@ -1086,6 +1086,239 @@ export class AshenSim {
     return best;
   }
 
+  nearestHarvestable(x, z, maxDist = 3) {
+    const harvest = { tree: 1, stone: 1, iron: 1, clay: 1, berry: 1, grain: 1 };
+    let best = null, bestD = maxDist * maxDist;
+    for (const r of this.resources) {
+      if (!harvest[r.kind] || !r.alive || r.amount <= 0.05) continue;
+      const d = (r.x - x) ** 2 + (r.z - z) ** 2;
+      if (d < bestD) { bestD = d; best = r; }
+    }
+    return best;
+  }
+
+  nearestUnbuiltSite(x, z, maxDist = 6) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const s of this.structures) {
+      if (s.built) continue;
+      const d = (s.x - x) ** 2 + (s.z - z) ** 2;
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Player orders layered over the autonomous minds
+  // ---------------------------------------------------------------------------
+
+  clearOrder(agent) {
+    agent.order = null;
+    agent.target = null; agent.targetKey = null; agent.targetPoint = null;
+    agent.action = 'idle';
+    agent.lastChoice = -1;
+    agent.sprinting = false;
+    agent.thinkTimer = 0.05 + this.rand() * 0.15;
+  }
+
+  applyOrderStep(agent) {
+    const o = agent.order;
+    if (!o) return false;
+    if (agent.dead) { agent.order = null; return false; }
+    if (o.expiresAt && this.time > o.expiresAt) { this.clearOrder(agent); return false; }
+    if (o.type === 'move') {
+      const d = Math.hypot(agent.x - o.x, agent.z - o.z);
+      if (d < 0.7) { this.clearOrder(agent); return false; }
+      agent.action = 'move'; agent.target = null; agent.targetKey = null;
+      agent.targetPoint = { x: o.x, z: o.z };
+      agent.lastChoice = -1;
+      agent.thinkTimer = 0.6;
+      return true;
+    }
+    if (o.type === 'gather') {
+      if (o.targetKind === 'animal') {
+        const an = this.animals.find(x => x.id === o.targetId);
+        if (!an || !an.alive) { this.clearOrder(agent); return false; }
+        agent.action = 'gather'; agent.target = an; agent.targetKey = 'animal'; agent.targetPoint = null;
+        agent.lastChoice = BRAIN_ACTIONS.indexOf('gather');
+        agent.thinkTimer = 0.55;
+        return true;
+      }
+      const node = this.resources.find(r => r.id === o.targetId);
+      if (!node || !node.alive || node.amount <= 0.03 || node.kind === 'runestone') { this.clearOrder(agent); return false; }
+      agent.target = node; agent.targetKey = 'resource'; agent.targetPoint = null;
+      agent.action = (node.kind === 'berry' || node.kind === 'grain') ? 'forage' : 'gather';
+      agent.lastChoice = BRAIN_ACTIONS.indexOf(agent.action);
+      agent.thinkTimer = 0.55;
+      return true;
+    }
+    if (o.type === 'build') {
+      const site = this.structures.find(s => s.id === o.targetId && !s.built);
+      if (!site) { this.clearOrder(agent); return false; }
+      const missing = Object.keys(site.needs || {}).filter(k => (site.have[k] || 0) < site.needs[k] - 0.001);
+      let gatherKey = null;
+      for (const k of missing) {
+        const goal = Math.min(site.needs[k] - site.have[k], 1.5);
+        if ((agent.inv[k] || 0) < goal - 0.001) { gatherKey = k; break; }
+      }
+      if (gatherKey) {
+        const nodeKind = { wood: 'tree', stone: 'stone', iron: 'iron', clay: 'clay' }[gatherKey];
+        const node = nodeKind ? this.canSeeNearest(agent, nodeKind, 70) : null;
+        if (node) {
+          agent.action = 'gather'; agent.target = node; agent.targetKey = 'resource'; agent.targetPoint = null;
+          agent.lastChoice = BRAIN_ACTIONS.indexOf('gather');
+          agent.thinkTimer = 0.55;
+          return true;
+        }
+        this.clearOrder(agent);
+        return false;
+      }
+      agent.action = 'build'; agent.target = site; agent.targetKey = 'structure'; agent.targetPoint = null;
+      agent.lastChoice = BRAIN_ACTIONS.indexOf('build');
+      agent.thinkTimer = 0.55;
+      return true;
+    }
+    if (o.type === 'attack') {
+      let target = null;
+      if (o.targetKind === 'agent') {
+        target = this.agent(o.targetId);
+        if (!target || target.dead) { this.clearOrder(agent); return false; }
+      } else if (o.targetKind === 'animal') {
+        target = this.animals.find(an => an.id === o.targetId);
+        if (!target || !target.alive) { this.clearOrder(agent); return false; }
+      }
+      if (target) {
+        agent.action = 'attack'; agent.target = target; agent.targetKey = o.targetKind; agent.targetPoint = null;
+        agent.lastChoice = BRAIN_ACTIONS.indexOf('attack');
+        agent.thinkTimer = 0.55;
+        return true;
+      }
+      const foe = this.nearestHostile(agent, 8);
+      if (foe) {
+        agent.action = 'attack'; agent.target = foe; agent.targetKey = 'agent'; agent.targetPoint = null;
+        agent.lastChoice = BRAIN_ACTIONS.indexOf('attack');
+        agent.thinkTimer = 0.5;
+        return true;
+      }
+      const d = Math.hypot(agent.x - o.x, agent.z - o.z);
+      if (d < 0.75) { this.clearOrder(agent); return false; }
+      agent.action = 'move'; agent.target = null; agent.targetKey = null; agent.targetPoint = { x: o.x, z: o.z };
+      agent.lastChoice = -1;
+      agent.thinkTimer = 0.55;
+      return true;
+    }
+    this.clearOrder(agent);
+    return false;
+  }
+
+  formationSlots(n, fx, fz, cx, cz) {
+    if (n <= 1) return [this.clampWorld(cx, cz)];
+    const cols = Math.ceil(Math.sqrt(n));
+    const rows = Math.ceil(n / cols);
+    const spacing = 1.15;
+    const rx = -fz, rz = fx;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const r = Math.floor(i / cols), c = i % cols;
+      const lateral = (c - (cols - 1) / 2) * spacing;
+      const depth = ((rows - 1) / 2 - r) * spacing;
+      out.push(this.clampWorld(cx + rx * lateral + fx * depth, cz + rz * lateral + fz * depth));
+    }
+    return out;
+  }
+
+  commandUnits(ids, type, data = {}) {
+    const agents = [];
+    const seen = new Set();
+    for (const id of ids || []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const a = this.agent(id);
+      if (a && !a.dead) agents.push(a);
+    }
+    if (!agents.length) return { ok: false, count: 0 };
+    const now = this.time;
+    if (type === 'stop') {
+      for (const a of agents) {
+        a.order = null; a.target = null; a.targetKey = null; a.targetPoint = null;
+        a.action = 'idle'; a.sprinting = false; a.thinkTimer = 0.04;
+      }
+      return { ok: true, count: agents.length };
+    }
+    if (type === 'move') {
+      if (data.x == null || data.z == null) return { ok: false, count: 0 };
+      const sorted = agents.slice().sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (b.genome.muscle - a.genome.muscle));
+      let cx = 0, cz = 0;
+      for (const a of sorted) { cx += a.x; cz += a.z; }
+      cx /= sorted.length; cz /= sorted.length;
+      let fx = data.x - cx, fz = data.z - cz;
+      const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+      const slots = this.formationSlots(sorted.length, fx, fz, data.x, data.z);
+      sorted.forEach((a, i) => {
+        const p = slots[i];
+        a.order = { type: 'move', x: p.x, z: p.z, issuedAt: now, expiresAt: now + 65, formation: i };
+        a.action = 'move'; a.target = null; a.targetKey = null; a.targetPoint = { x: p.x, z: p.z };
+        a.thinkTimer = Math.min(a.thinkTimer, 0.05);
+      });
+      return { ok: true, count: sorted.length };
+    }
+    if (type === 'attack') {
+      if (data.targetKind === 'agent' || data.targetKind === 'animal') {
+        const target = data.targetKind === 'agent' ? this.agent(data.targetId) : this.animals.find(an => an.id === data.targetId);
+        if (!target || target.dead || (data.targetKind === 'animal' && !target.alive)) return { ok: false, count: 0 };
+        agents.forEach(a => {
+          a.order = { type: 'attack', targetKind: data.targetKind, targetId: data.targetId, issuedAt: now, expiresAt: now + 65 };
+          a.action = 'attack'; a.target = target; a.targetKey = data.targetKind; a.targetPoint = null;
+          a.thinkTimer = Math.min(a.thinkTimer, 0.05);
+        });
+        return { ok: true, count: agents.length };
+      }
+      if (data.x == null || data.z == null) return { ok: false, count: 0 };
+      const sorted = agents.slice().sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (b.genome.muscle - a.genome.muscle));
+      let cx = 0, cz = 0;
+      for (const a of sorted) { cx += a.x; cz += a.z; }
+      cx /= sorted.length; cz /= sorted.length;
+      let fx = data.x - cx, fz = data.z - cz;
+      const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+      const slots = this.formationSlots(sorted.length, fx, fz, data.x, data.z);
+      sorted.forEach((a, i) => {
+        const p = slots[i];
+        a.order = { type: 'attack', targetKind: null, x: p.x, z: p.z, issuedAt: now, expiresAt: now + 70, formation: i };
+        a.action = 'move'; a.target = null; a.targetKey = null; a.targetPoint = { x: p.x, z: p.z };
+        a.thinkTimer = Math.min(a.thinkTimer, 0.05);
+      });
+      return { ok: true, count: sorted.length };
+    }
+    if (type === 'gather') {
+      let target = null;
+      if (data.targetKind === 'resource') target = this.resources.find(r => r.id === data.targetId && r.alive && r.amount > 0.05 && r.kind !== 'runestone');
+      else if (data.targetKind === 'animal') target = this.animals.find(an => an.id === data.targetId && an.alive);
+      else if (data.x != null && data.z != null) target = this.nearestHarvestable(data.x, data.z, data.radius || 3.2);
+      if (!target) return { ok: false, count: 0 };
+      const kind = target.kind === 'animal' ? 'animal' : 'resource';
+      agents.forEach(a => {
+        a.order = { type: 'gather', targetKind: kind, targetId: target.id, issuedAt: now, expiresAt: now + 110 };
+        a.target = target; a.targetKey = kind; a.targetPoint = null;
+        a.action = kind === 'animal' ? 'gather' : ((target.kind === 'berry' || target.kind === 'grain') ? 'forage' : 'gather');
+        a.thinkTimer = Math.min(a.thinkTimer, 0.05);
+      });
+      return { ok: true, count: agents.length };
+    }
+    if (type === 'build') {
+      let site = null;
+      if (data.targetKind === 'structure') site = this.structures.find(s => s.id === data.targetId && !s.built);
+      if (!site && data.x != null && data.z != null) site = this.nearestUnbuiltSite(data.x, data.z, data.radius || 7);
+      if (!site) site = this.activeSite(agents[0].clan);
+      if (!site) return { ok: false, count: 0 };
+      agents.forEach(a => {
+        a.order = { type: 'build', targetId: site.id, issuedAt: now, expiresAt: now + 300 };
+        a.action = 'build'; a.target = site; a.targetKey = 'structure'; a.targetPoint = null;
+        a.thinkTimer = Math.min(a.thinkTimer, 0.05);
+      });
+      return { ok: true, count: agents.length };
+    }
+    return { ok: false, count: 0 };
+  }
+
   worldNearestWater(x, z) { return Math.abs(x - riverX(z)); }
 
   sense(agent) {
@@ -1185,6 +1418,8 @@ export class AshenSim {
       agent.lastReward = agent.pendingReward;
       agent.pendingReward = 0;
     }
+    // Player commands are directives layered over the autonomous mind: obey until done, then resume AI.
+    if (agent.order && this.applyOrderStep(agent)) return;
     const outputs = agent.brain.forward(s.inputs);
     const bias = this.actionBias(agent, s);
     const prevIdx = BRAIN_ACTIONS.indexOf(agent.action);
@@ -1658,6 +1893,15 @@ export class AshenSim {
     const dx = dest ? dest.x - a.x : 0, dz = dest ? dest.z - a.z : 0, d = Math.hypot(dx, dz);
 
     switch (a.action) {
+      case 'move': {
+        if (a.targetPoint && d > 0.35) {
+          this.moveToward(a, dest.x, dest.z, speed, dt);
+          a.stamina -= dt * 1.6;
+        } else {
+          a.thinkTimer = Math.min(a.thinkTimer, 0.12);
+        }
+        break;
+      }
       case 'forage': {
         const reach = a.targetKey === 'structure' ? 2.7 : 1.25;
         if (d > reach) { this.moveToward(a, dest.x, dest.z, speed, dt); a.stamina -= dt * 2.2 * (a.sprinting ? 1.8 : 1); }

@@ -11,7 +11,7 @@ const OUT_SHORT = ['Forage', 'Gather', 'Rest', 'Social', 'Build', 'Craft', 'Atta
 const ACTION_TEXT = {
   forage: 'foraging for food', gather: 'gathering raw materials', rest: 'resting and recovering',
   socialize: 'seeking company or ritual', build: 'raising a structure', craft: 'tinkering toward a discovery',
-  attack: 'hunting, fighting or raiding', flee: 'fleeing danger', idle: 'standing idle', dead: 'deceased',
+  attack: 'hunting, fighting or raiding', flee: 'fleeing danger', move: 'marching under orders', idle: 'standing idle', dead: 'deceased',
 };
 const STRUCT_DESC = {
   campfire: 'A ring of stones, dry tinder and stubborn flame. It is the first architecture of safety: warmth, cooked meat and a place to speak laws aloud.',
@@ -47,16 +47,19 @@ function start() {
     notice: '',
     treeFocusId: null, treeData: null, treeView: null, treeRects: [], treeWorld: { w: 0, h: 0 }, treeAgentId: null,
     treePointers: new Map(), treeGestureMoved: false, treePinchStart: 0, treePinchZoom: 1, treePinchMid: null,
+    selection: [], commandMode: null, groups: Array(10).fill(null), bindMode: false, boxSelect: false,
   };
   try {
     renderer = new AshenRenderer(canvas, sim, {
-      onPick(hit) {
+      onPick(hit, gp, shiftKey) {
         closeMobilePanels();
         hideHint();
-        if (!hit) { deselect(); return; }
-        if (hit.type === 'agent') selectAgent(hit.agent);
-        else if (hit.type === 'structure') selectStructure(hit.structure);
-        else if (hit.type === 'monolith') selectMonolith(hit.monolith);
+        handleCanvasPick(hit, gp, shiftKey === true);
+      },
+      onCommand(hit, gp) { handleRightCommand(hit, gp); },
+      onBoxSelect(ids, additive) {
+        setSelection(ids, { additive });
+        if (state.boxSelect) setBoxSelectMode(false);
       },
       onPlace(x, z) {
         if (!state.placeMode) return;
@@ -94,8 +97,15 @@ function start() {
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
     tradeLedger: $('tradeLedger'),
+    rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
+    boxSelectBtn: $('boxSelectBtn'),
   };
-  const hintOriginal = el.hint.innerHTML;
+  const coarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  if (coarsePointer && el.boxSelectBtn) el.boxSelectBtn.style.display = 'inline-flex';
+  const hintOriginal = (coarsePointer || window.innerWidth <= 780)
+    ? 'Drag to pan <b>·</b> Tap a soul to select <b>·</b> Box or the command card commands groups'
+    : 'Left-drag to select <b>·</b> Right-drag to pan <b>·</b> Scroll to zoom <b>·</b> Right-click to command';
+  el.hint.innerHTML = hintOriginal;
   const panels = { realm: el.realmPanel, chronicle: el.chroniclePanel };
   const powerButtons = {};
   el.godBar.querySelectorAll('.power').forEach(btn => { powerButtons[btn.dataset.power] = btn; });
@@ -114,12 +124,22 @@ function start() {
 
   window.addEventListener('keydown', (e) => {
     if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (/^[1-9]$/.test(e.key)) { e.preventDefault(); bindGroup(Number(e.key)); }
+      return;
+    }
+    if (/^[1-9]$/.test(e.key) && state.groups[Number(e.key)] && state.groups[Number(e.key)].length) {
+      e.preventDefault();
+      recallGroup(Number(e.key));
+      return;
+    }
     if (e.code === 'Space') { e.preventDefault(); setSpeed(state.speed === 0 ? 1 : 0); }
     else if (e.key === '1') setSpeed(1);
     else if (e.key === '2') setSpeed(2);
     else if (e.key === '4') setSpeed(4);
     else if (e.key === 'Escape') {
       if (state.placeMode) cancelPlacement();
+      else if (state.selection.length) clearSelection();
       else if (!el.inspector.hidden) deselect();
       else closePanels();
     }
@@ -166,7 +186,9 @@ function start() {
   function makeRoomForInspector() { if (isSmallScreen()) closePanels(); else setPanel('chronicle', false); }
 
   $('resetCam').onclick = () => {
-    renderer.resetCamera(); deselect(); closePanels(); hideHint();
+    renderer.resetCamera(); deselect();
+    if (state.boxSelect) setBoxSelectMode(false);
+    closePanels(); hideHint();
   };
   $('toggleRealm').onclick = () => setPanel('realm', !isPanelOpen('realm'));
   $('toggleChronicle').onclick = () => setPanel('chronicle', !isPanelOpen('chronicle'));
@@ -216,13 +238,28 @@ function start() {
   // ---------------------------------------------------------------------------
   // Selection & inspector
   // ---------------------------------------------------------------------------
-  function deselect() {
+  function dropUnitSelection() {
+    state.selection = [];
+    state.commandMode = null;
+    state.bindMode = false;
+    renderer.setSelection([]);
+    document.body.classList.remove('has-selection');
+    syncRtsDock();
+  }
+  function clearSelection() {
     state.selected = null; state.followId = null;
     renderer.setSelected(null); renderer.setFollow(null);
     el.inspector.hidden = true;
+    dropUnitSelection();
   }
-  function selectAgent(a) {
+  function deselect() { clearSelection(); }
+  function selectAgent(a, keepGroup = false) {
     makeRoomForInspector();
+    if (!keepGroup) {
+      state.selection = [a.id];
+      renderer.setSelection(state.selection);
+      document.body.classList.add('has-selection');
+    }
     state.selected = { type: 'agent', id: a.id }; state.followId = null; state.tab = 'mind';
     state.treeFocusId = a.id; state.treeView = null; state.treeData = null; state.treeAgentId = a.id;
     state.treePointers.clear();
@@ -231,9 +268,11 @@ function start() {
     el.inspector.hidden = false;
     showTab('mind');
     updateInspector(true);
+    syncRtsDock();
   }
   function selectStructure(s) {
     makeRoomForInspector();
+    dropUnitSelection();
     state.selected = { type: 'structure', id: s.id }; state.followId = null;
     renderer.setSelected({ type: 'structure', id: s.id });
     el.inspector.hidden = false;
@@ -241,6 +280,7 @@ function start() {
   }
   function selectMonolith(m) {
     makeRoomForInspector();
+    dropUnitSelection();
     state.selected = { type: 'monolith', id: m.id }; state.followId = null;
     renderer.setSelected({ type: 'monolith', id: m.id });
     el.inspector.hidden = false;
@@ -259,7 +299,294 @@ function start() {
       <div class="need"><span>Effect</span><b>Faith unlocked · Shrines sought · Rivalry kindled</b></div>`;
     el.placeLocate.onclick = () => { renderer.focusOn(m.x, m.z, 1.8); };
   }
-  el.inspClose.onclick = deselect;
+
+  // ---------------------------------------------------------------------------
+  // RTS selection, orders, command card & control groups
+  // ---------------------------------------------------------------------------
+  function shortRole(a) {
+    if (!a || a.dead) return 'Dead';
+    const d = a.dignity || {};
+    if (d.highKing) return 'King';
+    if (d.crownHeir) return 'Crown Heir';
+    if (d.chief) return 'Chief';
+    if (d.regent) return 'Regent';
+    if (d.heir) return 'Heir';
+    if (d.claimant) return 'Claimant';
+    if (a.clan === 'outlaw') return 'Outlaw';
+    if (a.age < 16) return 'Child';
+    if (a.weapon) return 'Warrior';
+    return 'Kin';
+  }
+  function flashHint(text) {
+    showHint(text);
+    clearTimeout(el.hintTimer);
+    el.hintTimer = setTimeout(hideHint, 2400);
+  }
+  function setSelection(ids, opts = {}) {
+    const merged = opts.additive ? [...state.selection, ...(ids || [])] : (ids || []);
+    const alive = [];
+    const seen = new Set();
+    for (const id of merged) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const a = sim.agent(id);
+      if (a && !a.dead) alive.push(id);
+      if (alive.length >= 36) break;
+    }
+    if (!alive.length) {
+      if (opts.additive) return;
+      clearSelection();
+      return;
+    }
+    state.selection = alive;
+    renderer.setSelection(alive);
+    document.body.classList.add('has-selection');
+    if (alive.length === 1) {
+      const a = sim.agent(alive[0]);
+      if (a) selectAgent(a);
+    } else {
+      state.selected = null;
+      renderer.setSelected(null);
+      el.inspector.hidden = true;
+      syncRtsDock();
+    }
+  }
+  function syncRtsDock() {
+    if (!el.rtsDock) return;
+    if (!state.selection.length) {
+      el.rtsDock.hidden = true;
+      document.body.classList.remove('has-selection');
+      state.commandMode = null;
+      state.bindMode = false;
+      if (el.rtsCard) el.rtsCard.querySelectorAll('.rts-cmd').forEach(b => b.classList.remove('armed'));
+      return;
+    }
+    el.rtsDock.hidden = false;
+    document.body.classList.add('has-selection');
+    const chips = [];
+    for (const id of state.selection) {
+      const a = sim.agent(id);
+      if (!a || a.dead) continue;
+      const clan = sim.clanMap[a.clan] || { tint: '#888' };
+      const hp = Math.max(0, Math.min(100, (a.health / a.maxHealth) * 100));
+      const role = shortRole(a);
+      chips.push(`<button type="button" class="rts-chip" data-id="${a.id}" title="${esc(a.name)} — ${esc(role)}"><i class="clan-swatch" style="--tint:${clan.tint}"></i><span class="rts-chip-name">${esc(a.name.split(' ')[0])}</span><span class="rts-chip-hp"><b style="width:${hp.toFixed(0)}%;background:${hp > 55 ? '#8fc46f' : hp > 28 ? '#e0b35a' : '#d8624f'}"></b></span></button>`);
+    }
+    el.rtsUnits.innerHTML = chips.join('');
+    el.rtsCard.querySelectorAll('.rts-cmd').forEach(b => b.classList.toggle('armed', b.dataset.command === state.commandMode));
+    const groupBtns = [];
+    for (let i = 1; i <= 9; i++) {
+      const bound = !!(state.groups[i] && state.groups[i].length);
+      groupBtns.push(`<button type="button" class="rts-group ${bound ? 'bound' : ''} ${state.bindMode ? 'bind-armed' : ''}" data-group="${i}" title="${bound ? 'Recall group ' + i + ' · use Bind to overwrite' : 'Bind selected units to group ' + i}">${i}</button>`);
+    }
+    el.rtsGroups.innerHTML = `<button type="button" id="rtsBind" class="${state.bindMode ? 'armed' : ''}" title="Bind selected units to a group slot">Bind</button>${groupBtns.join('')}`;
+  }
+  function updateRtsLive() {
+    if (!state.selection.length) return;
+    const alive = state.selection.filter(id => { const a = sim.agent(id); return a && !a.dead; });
+    if (alive.length !== state.selection.length) {
+      const keepInspector = state.selected && state.selected.type === 'agent' && alive.includes(state.selected.id);
+      if (!alive.length) { clearSelection(); return; }
+      state.selection = alive;
+      renderer.setSelection(alive);
+      if (!keepInspector && alive.length > 1) { el.inspector.hidden = true; state.selected = null; renderer.setSelected(null); }
+      syncRtsDock();
+    }
+    for (const id of state.selection) {
+      const a = sim.agent(id);
+      if (!a) continue;
+      const bar = el.rtsUnits.querySelector(`.rts-chip[data-id="${id}"] .rts-chip-hp b`);
+      if (!bar) continue;
+      const hp = Math.max(0, Math.min(100, (a.health / a.maxHealth) * 100));
+      bar.style.width = hp.toFixed(0) + '%';
+      bar.style.background = hp > 55 ? '#8fc46f' : hp > 28 ? '#e0b35a' : '#d8624f';
+    }
+  }
+  function setCommandMode(mode) {
+    state.commandMode = mode || null;
+    state.bindMode = false;
+    if (el.rtsCard) el.rtsCard.querySelectorAll('.rts-cmd').forEach(b => b.classList.toggle('armed', b.dataset.command === state.commandMode));
+    syncRtsDock();
+    if (state.commandMode) {
+      const hints = {
+        move: 'Tap the ground to march the selected units',
+        gather: 'Tap a resource, or the ground beside one, to gather',
+        build: 'Tap a construction site, or the ground beside it, to help build',
+        attack: 'Tap an enemy or open ground to attack-move',
+      };
+      showHint(hints[state.commandMode] || '');
+    } else restoreHint();
+  }
+  function setBoxSelectMode(on) {
+    state.boxSelect = !!on;
+    renderer.setBoxSelect(state.boxSelect);
+    if (el.boxSelectBtn) {
+      el.boxSelectBtn.classList.toggle('active', state.boxSelect);
+      el.boxSelectBtn.setAttribute('aria-pressed', String(state.boxSelect));
+    }
+    if (state.boxSelect) showHint('Drag a box around the clansfolk you want to select');
+    else restoreHint();
+  }
+  function bindGroup(n) {
+    if (!state.selection.length) { flashHint('Select some clansfolk first'); return; }
+    state.groups[n] = state.selection.slice();
+    state.bindMode = false;
+    flashHint(`Group ${n} bound to ${state.groups[n].length} selected`);
+    syncRtsDock();
+  }
+  function recallGroup(n) {
+    const g = state.groups[n];
+    if (!g || !g.length) return;
+    const alive = g.filter(id => { const a = sim.agent(id); return a && !a.dead; });
+    state.groups[n] = alive.length ? alive : null;
+    if (!alive.length) { flashHint(`Group ${n} has fallen`); syncRtsDock(); return; }
+    setSelection(alive);
+  }
+  function commonSelectionClans() {
+    const clans = new Set();
+    for (const id of state.selection) { const a = sim.agent(id); if (a) clans.add(a.clan); }
+    return clans;
+  }
+  function executeCommandAt(hit, gp) {
+    const mode = state.commandMode;
+    if (!mode) return;
+    if (!state.selection.length) { setCommandMode(null); return; }
+    if (mode === 'move') {
+      if (!gp) return;
+      sim.commandUnits(state.selection, 'move', { x: gp.x, z: gp.z });
+      setCommandMode(null);
+      hideHint();
+    } else if (mode === 'gather') {
+      if (!gp) return;
+      const res = sim.commandUnits(state.selection, 'gather', { x: gp.x, z: gp.z, radius: 3.4 });
+      if (!res.ok) { flashHint('No harvestable resource there — tap a tree, rock, ore, clay or crop'); return; }
+      setCommandMode(null);
+      hideHint();
+    } else if (mode === 'build') {
+      let res;
+      if (hit && hit.type === 'structure' && !hit.structure.built) res = sim.commandUnits(state.selection, 'build', { targetKind: 'structure', targetId: hit.structure.id });
+      else res = sim.commandUnits(state.selection, 'build', gp ? { x: gp.x, z: gp.z, radius: 7 } : {});
+      if (!res.ok) { flashHint('No construction site to build — wait until your clan lays one out'); return; }
+      setCommandMode(null);
+      hideHint();
+    } else if (mode === 'attack') {
+      if (hit && hit.type === 'agent' && hit.agent && !hit.agent.dead) {
+        if (commonSelectionClans().has(hit.agent.clan)) { flashHint('Cannot attack your own kin — tap an enemy or open ground'); return; }
+        sim.commandUnits(state.selection, 'attack', { targetKind: 'agent', targetId: hit.agent.id });
+      } else if (gp) sim.commandUnits(state.selection, 'attack', { x: gp.x, z: gp.z });
+      setCommandMode(null);
+      hideHint();
+    }
+  }
+  function handleCanvasPick(hit, gp, shiftKey) {
+    if (state.commandMode) { executeCommandAt(hit, gp); return; }
+    if (hit && hit.type === 'agent' && hit.agent) {
+      const a = hit.agent;
+      if (shiftKey && state.selection.length) {
+        const ids = state.selection.includes(a.id) ? state.selection.filter(id => id !== a.id) : [...state.selection, a.id];
+        setSelection(ids);
+        return;
+      }
+      if (state.selection.length) {
+        const clans = commonSelectionClans();
+        if (clans.size && !clans.has(a.clan)) {
+          sim.commandUnits(state.selection, 'attack', { targetKind: 'agent', targetId: a.id });
+          flashHint('Attack order given');
+          return;
+        }
+        selectAgent(a);
+        return;
+      }
+      selectAgent(a);
+      return;
+    }
+    if (hit && hit.type === 'structure' && hit.structure) {
+      if (state.selection.length && !hit.structure.built) {
+        sim.commandUnits(state.selection, 'build', { targetKind: 'structure', targetId: hit.structure.id });
+        flashHint('Build order given');
+        return;
+      }
+      selectStructure(hit.structure);
+      return;
+    }
+    if (hit && hit.type === 'monolith' && hit.monolith) { selectMonolith(hit.monolith); return; }
+    if (state.selection.length && gp) {
+      sim.commandUnits(state.selection, 'move', { x: gp.x, z: gp.z });
+      return;
+    }
+    deselect();
+  }
+  function handleRightCommand(hit, gp) {
+    if (!state.selection.length) return;
+    if (state.commandMode) setCommandMode(null);
+    if (hit && hit.type === 'agent' && hit.agent && !hit.agent.dead) {
+      const a = hit.agent;
+      if (commonSelectionClans().has(a.clan)) sim.commandUnits(state.selection, 'move', { x: a.x, z: a.z });
+      else sim.commandUnits(state.selection, 'attack', { targetKind: 'agent', targetId: a.id });
+      return;
+    }
+    if (hit && hit.type === 'structure' && hit.structure) {
+      const s = hit.structure;
+      if (!s.built) { sim.commandUnits(state.selection, 'build', { targetKind: 'structure', targetId: s.id }); return; }
+      sim.commandUnits(state.selection, 'move', { x: s.x, z: s.z });
+      return;
+    }
+    if (gp) {
+      const res = sim.nearestHarvestable(gp.x, gp.z, 1.8);
+      if (res) { sim.commandUnits(state.selection, 'gather', { targetKind: 'resource', targetId: res.id }); return; }
+      const site = sim.nearestUnbuiltSite(gp.x, gp.z, 2.2);
+      if (site) { sim.commandUnits(state.selection, 'build', { targetKind: 'structure', targetId: site.id }); return; }
+      sim.commandUnits(state.selection, 'move', { x: gp.x, z: gp.z });
+    }
+  }
+  function bindRtsControls() {
+    if (!el.rtsDock) return;
+    el.rtsClose.onclick = () => clearSelection();
+    el.rtsCard.addEventListener('click', (e) => {
+      const btn = e.target.closest('.rts-cmd');
+      if (!btn || !state.selection.length) return;
+      const cmd = btn.dataset.command;
+      if (cmd === 'stop') {
+        sim.commandUnits(state.selection, 'stop');
+        setCommandMode(null);
+        flashHint('Orders cancelled — they return to their own work');
+        return;
+      }
+      setCommandMode(state.commandMode === cmd ? null : cmd);
+    });
+    el.rtsUnits.addEventListener('click', (e) => {
+      const chip = e.target.closest('.rts-chip');
+      if (!chip) return;
+      const a = sim.agent(Number(chip.dataset.id));
+      if (!a || a.dead) return;
+      if (state.selection.length > 1) selectAgent(a, true);
+      else selectAgent(a);
+    });
+    el.rtsGroups.addEventListener('click', (e) => {
+      const bindBtn = e.target.closest('#rtsBind');
+      if (bindBtn) {
+        if (!state.selection.length) { flashHint('Select some clansfolk first'); return; }
+        state.bindMode = !state.bindMode;
+        syncRtsDock();
+        if (state.bindMode) flashHint('Tap a group slot to bind the selected units');
+        return;
+      }
+      const gb = e.target.closest('.rts-group');
+      if (!gb) return;
+      const n = Number(gb.dataset.group);
+      if (state.bindMode) { bindGroup(n); return; }
+      if (state.groups[n] && state.groups[n].length) recallGroup(n);
+      else bindGroup(n);
+    });
+    if (el.boxSelectBtn) el.boxSelectBtn.onclick = () => setBoxSelectMode(!state.boxSelect);
+  }
+  el.inspClose.onclick = () => {
+    if (state.selection.length > 1) {
+      el.inspector.hidden = true;
+      state.selected = null;
+      renderer.setSelected(null);
+    } else deselect();
+  };
   el.tabs.querySelectorAll('button').forEach(btn => btn.onclick = () => showTab(btn.dataset.tab));
   function showTab(tab) {
     state.tab = tab;
@@ -1383,6 +1710,7 @@ function start() {
       updateChronicle();
       updatePowers();
       if (!el.inspector.hidden && state.selected) updateInspector(false);
+      updateRtsLive();
       if (state.followId != null) {
         const a = sim.agent(state.followId);
         if (!a || a.dead) { state.followId = null; renderer.setFollow(null); }
@@ -1405,6 +1733,7 @@ function start() {
   }
 
   bindFamilyControls();
+  bindRtsControls();
   window.addEventListener('resize', () => {
     renderer.resize();
     closePanels();
