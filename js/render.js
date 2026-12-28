@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   heightAt, groundHeight, riverX, WATER_Y, WORLD_RADIUS, CLAN_DEFS, STRUCTURES,
   SEASONS, ERA_NAMES, BRAIN_IN, BRAIN_HID, BRAIN_OUT, BRAIN_INPUTS, BRAIN_OUTPUTS,
+  ROYAL_BUILDINGS, ROYAL_UNITS,
 } from './sim.js';
 
 // ---------------------------------------------------------------------------
@@ -257,6 +258,12 @@ export class AshenRenderer {
         cloak: new THREE.MeshStandardMaterial({ color: new THREE.Color(c.tint), roughness: 0.84, emissive: new THREE.Color(c.dark), emissiveIntensity: 0.28 }),
       };
     }
+    this.clanMats.crown = {
+      shirt: new THREE.MeshStandardMaterial({ color: 0xb9964e, roughness: 0.9 }),
+      pants: new THREE.MeshStandardMaterial({ color: 0x3c3223, roughness: 0.95 }),
+      banner: new THREE.MeshBasicMaterial({ color: 0xd6ac4c, side: THREE.DoubleSide }),
+      cloak: new THREE.MeshStandardMaterial({ color: 0xc9a25c, roughness: 0.8, emissive: 0x352407, emissiveIntensity: 0.3 }),
+    };
     this.skinMats = [0xd6a47f, 0xc08a63, 0x9e6f4f, 0xe0b896, 0x7f5a41].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
     this.leatherMat = new THREE.MeshStandardMaterial({ color: 0x4c3729, roughness: 0.95 });
     this.geos = {
@@ -280,6 +287,8 @@ export class AshenRenderer {
       spearTip: new THREE.ConeGeometry(0.065, 0.28, 4),
       swordGuard: new THREE.BoxGeometry(0.28, 0.055, 0.055),
       swordBlade: new THREE.BoxGeometry(0.07, 0.035, 0.94),
+      bowArc: new THREE.TorusGeometry(0.38, 0.028, 4, 10, Math.PI * 1.08),
+      bowString: new THREE.CylinderGeometry(0.011, 0.011, 0.72, 4),
       stake: new THREE.CylinderGeometry(0.06, 0.08, 0.9, 5),
       animalLeg: (() => { const g = new THREE.BoxGeometry(0.13, 0.42, 0.13); g.translate(0, -0.21, 0); return g; })(),
       animalBody: new THREE.BoxGeometry(0.62, 0.46, 1.0),
@@ -521,6 +530,29 @@ export class AshenRenderer {
     ob.position.y = 3.1; ghost.add(ob);
     ghost.visible = false; this.scene.add(ghost);
     this.ghost = ghost;
+    // build placement footprint ghost
+    const bg = new THREE.Group();
+    const bgRingGeo = new THREE.RingGeometry(0.84, 1.0, 32); bgRingGeo.rotateX(-Math.PI / 2);
+    const bgRingMat = new THREE.MeshBasicMaterial({ color: 0x8fc46f, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false });
+    const bgRing = new THREE.Mesh(bgRingGeo, bgRingMat); bgRing.position.y = 0.1; bgRing.renderOrder = 5; bg.add(bgRing);
+    const bgFillGeo = new THREE.CircleGeometry(0.84, 32); bgFillGeo.rotateX(-Math.PI / 2);
+    const bgFillMat = new THREE.MeshBasicMaterial({ color: 0x8fc46f, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false });
+    const bgFill = new THREE.Mesh(bgFillGeo, bgFillMat); bgFill.position.y = 0.09; bgFill.renderOrder = 4; bg.add(bgFill);
+    bg.visible = false; this.scene.add(bg);
+    this.buildGhost = bg; this.buildGhostRingMat = bgRingMat; this.buildGhostFillMat = bgFillMat; this.buildGhostDef = null;
+    // map progress markers for active royal construction/training
+    this.royalProgress = [];
+    for (let i = 0; i < 2; i++) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 252; canvas.height = 76;
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace; tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+      const sprite = new THREE.Sprite(mat);
+      sprite.center.set(0.5, 0); sprite.renderOrder = 9; sprite.visible = false;
+      this.scene.add(sprite);
+      this.royalProgress.push({ sprite, canvas, tex, sig: '' });
+    }
     // fire particle sprites / selection aura pools
     this.flameMeshes = [];
     // multi-unit selection rings and floating health bars
@@ -808,6 +840,7 @@ export class AshenRenderer {
       }
     }
     g.traverse(o => { if (o.isMesh) { if (o.material && o.material.transparent) o.renderOrder = 2; } });
+    if (st.royal) g.scale.setScalar(1 + Math.max(0, (st.level || 1) - 1) * 0.07);
     this.scene.add(g);
     const lanterns = [];
     g.traverse(o => { if (o.userData.marketLantern) lanterns.push(o); });
@@ -991,6 +1024,10 @@ export class AshenRenderer {
     const axe = new THREE.Group(); const ah = new THREE.Mesh(this.geos.axeHandle, this.mats.wood); const ahd = new THREE.Mesh(this.geos.axeHead, this.mats.stoneDark); ahd.position.set(0.12, -0.12, 0.46); axe.add(ah, ahd); axe.position.set(0, -0.5, 0.3); axe.rotation.x = -0.55; weapons.axe = axe;
     const spear = new THREE.Group(); const ss = new THREE.Mesh(this.geos.spearShaft, this.mats.wood); ss.position.z = 0.7; const stp = new THREE.Mesh(this.geos.spearTip, this.mats.stoneDark); stp.rotation.x = Math.PI / 2; stp.position.z = 1.9; spear.add(ss, stp); spear.position.set(0, -0.5, 0); weapons.spear = spear;
     const sword = new THREE.Group(); const sb = new THREE.Mesh(this.geos.swordBlade, this.mats.metal); sb.position.z = 0.64; const sg = new THREE.Mesh(this.geos.swordGuard, this.mats.rust); sg.position.z = 0.18; const sh = new THREE.Mesh(this.geos.club, this.mats.woodDark); sh.scale.set(0.55, 0.55, 0.3); sh.position.z = 0.02; sword.add(sb, sg, sh); sword.position.set(0, -0.5, 0.05); weapons.sword = sword;
+    const bow = new THREE.Group();
+    const arc = new THREE.Mesh(this.geos.bowArc, this.mats.wood); arc.rotation.z = -Math.PI * 0.54; arc.rotation.y = Math.PI / 2; arc.position.set(0.02, -0.56, 0.34); bow.add(arc);
+    const string = new THREE.Mesh(this.geos.bowString, this.mats.bone); string.position.set(0.02, -0.56, 0.14); bow.add(string);
+    bow.position.set(0, 0, 0); weapons.bow = bow;
     for (const k of Object.keys(weapons)) { weapons[k].visible = false; armR.add(weapons[k]); if (weapons[k].isMesh) weapons[k].castShadow = true; else weapons[k].traverse(m => { if (m.isMesh) m.castShadow = true; }); }
     g.add(legL, legR, armL, armR);
     g.userData = { parts: { legL, legR, armL, armR, torso, head, cloaks: cloak, armor, shield, crown, crown2, hood, sick, marker, markGlow, weapons, hairl: legMeshL, hairr: legMeshR, armMeshL, armMeshR }, clan: a.clan, skin, hair };
@@ -1077,13 +1114,14 @@ export class AshenRenderer {
       const isHighKing = !!dg.highKing, isChief = !!dg.chief, isCrownHeir = !!dg.crownHeir, isHeir = !!dg.heir, isRegent = !!dg.regent, isClaimant = !!dg.claimant;
       const royal = isHighKing || isChief || isCrownHeir || isHeir || isRegent;
       const clanM = this.clanMats[a.clan] || this.clanMats.red;
-      pp.cloaks.visible = a.cloak || royal || isClaimant || a.clan === 'outlaw';
+      pp.cloaks.visible = a.cloak || royal || isClaimant || a.clan === 'outlaw' || !!a.royalTroop;
       if (pp.cloaks.visible) {
         if (isHighKing) pp.cloaks.material = this.mats.royalCloak;
         else if (isChief) pp.cloaks.material = clanM.cloak;
         else if (isCrownHeir || isHeir) pp.cloaks.material = this.mats.heirCloak;
         else if (isRegent) pp.cloaks.material = this.mats.regentCloak;
         else if (isClaimant) pp.cloaks.material = this.mats.claimantCloak;
+        else if (a.royalTroop) pp.cloaks.material = this.mats.heirCloak;
         else pp.cloaks.material = this.leatherMat;
       }
       pp.crown.visible = isHighKing;
@@ -1471,6 +1509,13 @@ export class AshenRenderer {
         if (this.placement === 'monolith') {
           const gp = this.groundPoint(e.clientX, e.clientY);
           this.ghost.position.set(gp.x, groundHeight(gp.x, gp.z), gp.z);
+        } else if (this.placement === 'build' && this.buildGhost && this.buildGhost.visible) {
+          const gp = this.groundPoint(e.clientX, e.clientY);
+          this.buildGhost.position.set(gp.x, groundHeight(gp.x, gp.z) + 0.02, gp.z);
+          const ok = !this.buildGhostDef || !this.sim.royalSiteFree || this.sim.royalSiteFree(gp.x, gp.z, this.buildGhostDef);
+          this.buildGhostRingMat.color.setHex(ok ? 0x8fc46f : 0xd8624f);
+          this.buildGhostFillMat.color.setHex(ok ? 0x8fc46f : 0xd8624f);
+          this.buildGhostFillMat.opacity = ok ? 0.18 : 0.14;
         }
         return;
       }
@@ -1557,10 +1602,100 @@ export class AshenRenderer {
     }, { passive: false });
   }
 
+  syncRoyalProgress() {
+    const defs = [];
+    const bq = this.sim.royalBuildQueue || [];
+    if (bq.length) {
+      const j = bq[0];
+      const def = ROYAL_BUILDINGS[j.type];
+      const type = j.type;
+      const baseY = type === 'keep' ? 6.4 : type === 'workshop' ? 3.5 : type === 'market' ? 3.3 : 3.1;
+      const pct = Math.max(0, Math.min(1, j.elapsed / j.duration));
+      defs.push({
+        kind: j.kind, x: j.x, z: j.z, y: groundHeight(j.x, j.z) + baseY,
+        title: j.kind === 'upgrade' ? `Upgrade ${def?.name || type} Lv${j.level}` : `Building ${def?.name || type}`,
+        status: j.paused ? 'Paused' : `${Math.round(pct * 100)}%`, pct, paused: !!j.paused,
+      });
+    }
+    const tq = this.sim.royalTrainQueue || [];
+    if (tq.length) {
+      const j = tq[0];
+      const def = ROYAL_UNITS[j.unitType];
+      const pct = Math.max(0, Math.min(1, j.elapsed / j.duration));
+      defs.push({
+        kind: 'train', x: j.x, z: j.z, y: groundHeight(j.x, j.z) + 4.0,
+        title: `Training ${def?.name || j.unitType}`,
+        status: j.paused ? 'Paused' : `${Math.round(pct * 100)}%`, pct, paused: !!j.paused,
+      });
+    }
+    const ppu = this.pixelsPerUnit || 20;
+    const labelWpx = window.innerWidth < 760 ? 142 : 160;
+    for (let i = 0; i < this.royalProgress.length; i++) {
+      const o = this.royalProgress[i];
+      const info = defs[i];
+      if (!info) { o.sprite.visible = false; continue; }
+      const w = labelWpx / ppu;
+      o.sprite.scale.set(w, w * (o.canvas.height / o.canvas.width), 1);
+      o.sprite.position.set(info.x, info.y, info.z);
+      const pp = this.projectPoint(info.x, info.y, info.z);
+      o.sprite.visible = pp.x > 20 && pp.x < window.innerWidth - 20 && pp.y > 105 && pp.y < window.innerHeight - 70;
+      const sig = `${info.kind}|${info.title}|${info.status}|${Math.round(info.pct * 100)}|${info.paused ? 1 : 0}`;
+      if (sig !== o.sig) { o.sig = sig; this.drawRoyalProgressMarker(o, info); }
+    }
+  }
+
+  drawRoyalProgressMarker(o, info) {
+    const ctx = o.canvas.getContext('2d');
+    const W = o.canvas.width, H = o.canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    const x = 3, y = 3, w = W - 6, hh = H - 6, r = 12;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + hh - r); ctx.quadraticCurveTo(x + w, y + hh, x + w - r, y + hh);
+    ctx.lineTo(x + r, y + hh); ctx.quadraticCurveTo(x, y + hh, x, y + hh - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(9,12,17,0.88)'; ctx.fill();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = info.paused ? '#d99a3e' : '#ecd08d'; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    let titleFont = 18;
+    ctx.font = `700 ${titleFont}px Georgia, serif`;
+    while (titleFont > 11 && ctx.measureText(info.title).width > W - 36) {
+      titleFont--;
+      ctx.font = `700 ${titleFont}px Georgia, serif`;
+    }
+    ctx.fillStyle = '#f3e9d7';
+    ctx.fillText(info.title, 18, 30);
+    ctx.font = '600 12.5px ui-monospace, monospace';
+    ctx.fillStyle = info.paused ? '#f0c173' : '#b9d39a';
+    ctx.fillText(info.status, 18, 51);
+    const bx = 18, by = 58, bw = W - 36, bh = 8;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = info.paused ? '#d99a3e' : '#ecd08d';
+    ctx.fillRect(bx, by, bw * Math.max(0, Math.min(1, info.pct)), bh);
+    o.tex.needsUpdate = true;
+  }
+
   setPlacement(kind) {
     this.placement = kind;
     this.ghost.visible = kind === 'monolith';
+    if (this.buildGhost) this.buildGhost.visible = false;
+    this.buildGhostDef = null;
     this.canvas.style.cursor = kind ? 'crosshair' : 'grab';
+  }
+
+  setBuildPlacement(def) {
+    if (!this.buildGhost) return;
+    this.placement = 'build';
+    this.ghost.visible = false;
+    this.buildGhostDef = def || null;
+    const radius = def && def.type && STRUCTURES[def.type] ? (STRUCTURES[def.type].radius || 2.2) : 2.2;
+    this.buildGhost.scale.set(radius, 1, radius);
+    const gx = this.targetGoal.x, gz = this.targetGoal.z;
+    this.buildGhost.position.set(gx, groundHeight(gx, gz) + 0.02, gz);
+    this.buildGhost.visible = true;
+    this.canvas.style.cursor = 'crosshair';
   }
 
   setSelection(ids) {
@@ -1762,6 +1897,7 @@ export class AshenRenderer {
     this.syncCaravans();
     this.syncDecals();
     this.syncRealmOverlay();
+    this.syncRoyalProgress();
     this.resourceUpdateTimer -= dt;
     if (this.resourceUpdateTimer <= 0) {
       this.resourceUpdateTimer = 0.3;

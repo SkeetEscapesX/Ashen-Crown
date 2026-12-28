@@ -286,7 +286,72 @@ const NAME_FIRST = ['Aldric', 'Bryn', 'Edda', 'Gorm', 'Hilda', 'Ivar', 'Mira', '
 const NAME_EPITHET = ['the Quick', 'the Grey', 'the Wolf', 'the Unbowed', 'the Ashen', 'the Elder', 'the Far-Walked', 'the Keen', 'the Quiet', 'the Forge-Scarred', 'the Star-Called', 'the Heavy-Handed', 'the Raven-Eyed', 'the Hearth-Keeper'];
 const RUNESTONES = [{ x: -6, z: -5 }, { x: 8, z: 17 }, { x: 22, z: -4 }];
 
-export const WEAPONS = { club: { name: 'Club', bonus: 1.18 }, axe: { name: 'Flint Axe', bonus: 1.55 }, spear: { name: 'Spear', bonus: 1.7 }, sword: { name: 'Iron Blade', bonus: 2.35 } };
+export const WEAPONS = { club: { name: 'Club', bonus: 1.18 }, axe: { name: 'Flint Axe', bonus: 1.55 }, spear: { name: 'Spear', bonus: 1.7 }, sword: { name: 'Iron Blade', bonus: 2.35 }, bow: { name: 'Long Bow', bonus: 1.5 } };
+
+export const ROYAL_BUILDINGS = {
+  farm: {
+    id: 'farm', type: 'farm', name: 'Farmstead',
+    desc: 'Tilled earth, grain rows and a scarecrow. Its harvest goes straight into the Crown’s granary.',
+    cost: { coin: 22, wood: 16, stone: 4 }, time: 14, maxLevel: 3,
+    produce: { grain: 0.065 }, storage: { grain: 20 },
+  },
+  workshop: {
+    id: 'workshop', type: 'workshop', name: 'Timberworks',
+    desc: 'A timber yard and bench where royal carpenters cut beams and keep the works moving.',
+    cost: { coin: 26, wood: 12, stone: 8 }, time: 16, maxLevel: 3,
+    produce: { wood: 0.06 }, storage: { wood: 20 }, buildSpeed: 0.08,
+  },
+  forge: {
+    id: 'forge', type: 'forge', name: 'Royal Forge',
+    desc: 'Charcoal, an anvil and patient smiths. Iron comes out bright and goes into the Crown’s store.',
+    cost: { coin: 34, wood: 12, stone: 16, iron: 2 }, time: 20, maxLevel: 3,
+    produce: { iron: 0.03 }, storage: { iron: 15 },
+  },
+  market: {
+    id: 'market', type: 'market', name: 'Crown Market',
+    desc: 'A chartered stall under the royal banner. Tolls and trade flow to the treasury.',
+    cost: { coin: 30, wood: 20, stone: 8 }, time: 18, maxLevel: 3,
+    storage: { grain: 5, wood: 5, stone: 5, iron: 5 }, trade: 0.055, toll: 0.02,
+  },
+  keep: {
+    id: 'keep', type: 'keep', name: 'Royal Keep',
+    desc: 'Stone walls, a watch-fire and room for the Crown’s stores and drill yard.',
+    cost: { coin: 85, wood: 30, stone: 55, iron: 16 }, time: 40, maxLevel: 3,
+    storage: { grain: 14, wood: 14, stone: 14, iron: 14 }, trainSpeed: 0.2,
+  },
+};
+
+export const ROYAL_UNITS = {
+  levy: {
+    id: 'levy', name: 'Levy Spearman', role: 'Levy',
+    desc: 'A clansman called to the Crown’s banner with a spear and a leather coat.',
+    cost: { coin: 12, grain: 10, wood: 3, iron: 1 }, time: 8, weapon: 'spear', armor: 0, health: 100,
+  },
+  archer: {
+    id: 'archer', name: 'Archer', role: 'Archer',
+    desc: 'A hunter trained with the long bow, mustered for the Crown’s wars.',
+    cost: { coin: 18, grain: 8, wood: 7, iron: 2 }, time: 11, weapon: 'bow', armor: 0, health: 90,
+  },
+  knight: {
+    id: 'knight', name: 'Knight', role: 'Knight',
+    desc: 'An iron-clad rider-sworn warrior with sword, mail and a royal cloak.',
+    cost: { coin: 42, grain: 16, wood: 4, iron: 10 }, time: 20, weapon: 'sword', armor: 1, health: 140, cloak: true,
+  },
+};
+
+export const ROYAL_BASE_CAPS = { grain: 100, wood: 100, stone: 80, iron: 60 };
+export const ROYAL_QUEUE_MAX = 3;
+
+export function royalUpgradeCost(def, currentLevel) {
+  const mult = 1 + 0.5 * currentLevel;
+  const out = {};
+  for (const [k, v] of Object.entries(def.cost)) out[k] = Math.max(1, Math.ceil(v * mult));
+  return out;
+}
+
+export function royalUpgradeTime(def, currentLevel) {
+  return Math.round(def.time * (1.2 + 0.25 * currentLevel) * 10) / 10;
+}
 
 export const TRADE_GOODS = ['food', 'iron', 'hide'];
 export const TRADE_LABEL = { food: 'grain', iron: 'iron', hide: 'hides' };
@@ -376,6 +441,17 @@ export class AshenSim {
     this.crownDues = 0;
     this.royalLevies = 0;
     this.lastKingIdForHoldings = null;
+
+    this.treasury = 140;
+    this.stock = { grain: 54, wood: 66, stone: 44, iron: 18 };
+    this.stockCaps = { ...ROYAL_BASE_CAPS };
+    this.royalBuildQueue = [];
+    this.royalTrainQueue = [];
+    this.royalJobId = 1;
+    this.royalIncome = { tax: 0, toll: 0, trade: 0 };
+    this.royalRates = { tax: 0, toll: 0, trade: 0 };
+    this.royalBuildSpeed = 1;
+    this.royalTrainSpeed = 1;
 
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
@@ -562,6 +638,7 @@ export class AshenSim {
       knows: new Set(), discoveries: [], kills: 0, scars: 0, ritualCount: 0, tributes: 0,
       title: '', deadTitle: '', cult: null, outlawT: 0,
       dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
+      unitType: null, royalTroop: false,
       action: 'idle', target: null, targetPoint: null, targetKey: null, order: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
       pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
@@ -1645,6 +1722,7 @@ export class AshenSim {
     this.updateAgents(dt);
     this.updateClans(dt);
     this.updateTrade(dt);
+    this.updateRoyalEconomy(dt);
     this.updateHoldings(dt);
     this.updateCrises(dt);
     this.updatePlague(dt);
@@ -2617,6 +2695,8 @@ export class AshenSim {
     this.caravans.splice(idx, 1);
     const fromClan = this.clanMap[c.from], toClan = this.clanMap[c.to];
     if (!fromClan || !toClan) return;
+    const goodsTotal = Object.values(c.goods || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+    this.addTreasury(2 + goodsTotal * 0.35, 'toll');
     this.giveGoodToClan(c.to, c.goods);
     const book = this.tradeBook.get(c.to);
     if (book) { book.received = book.received || { food: 0, iron: 0, hide: 0 }; for (const g of Object.keys(c.goods)) book.received[g] = (book.received[g] || 0) + c.goods[g]; }
@@ -2912,7 +2992,18 @@ export class AshenSim {
       const lord = h.lordId ? this.agent(h.lordId) : null;
       if (!lord || lord.dead) {
         h.garrison = h.crownDomain ? 1 : 0;
-        if (h.crownDomain) h.wealth = clamp(h.wealth + dt * 0.018, 0, 100);
+        if (h.crownDomain) {
+          h.wealth = clamp(h.wealth + dt * 0.018, 0, 100);
+          if (this.time >= (h.nextTaxAt || 0)) {
+            h.nextTaxAt = this.time + HOLDING_TAX_INTERVAL + this.rand() * 6;
+            const due = this.holdingTaxDue(h) * 0.5;
+            const paid = Math.min(h.wealth, due);
+            h.wealth -= paid; h.taxesPaid += paid; h.lastTaxDue = due; h.lastTaxPaid = paid;
+            this.crownDues += paid;
+            this.addTreasury(paid, 'tax');
+            this.deliverHoldingGoods(h, 0.5);
+          }
+        }
         h.levyDue = 0;
         continue;
       }
@@ -2941,6 +3032,8 @@ export class AshenSim {
           const paid = Math.min(h.wealth, due);
           h.wealth -= paid; h.taxesPaid += paid; h.lastTaxPaid = paid;
           this.crownDues += paid;
+          this.addTreasury(paid, 'tax');
+          this.deliverHoldingGoods(h, 1);
           h.taxArrears = Math.max(0, h.taxArrears - 0.5);
         } else {
           h.lastTaxPaid = 0;
@@ -3169,6 +3262,370 @@ export class AshenSim {
     this.royalLevies += chosen.length;
     this.log('The Levy Is Called', `${lord.name} answers the Crown’s summons from ${h.name}. ${chosen.length} warrior${chosen.length === 1 ? '' : 's'} take up arms and march to ${king && !king.dead ? `High King ${king.name}` : `the muster at ${h.name}`}.`, 'politics', true);
     return { ok: true, msg: `${chosen.length} lev${chosen.length === 1 ? 'y musters' : 'ies muster'} from ${h.name}` };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Royal economy: treasury, stockpiles, construction and recruitment
+  // ---------------------------------------------------------------------------
+
+  addTreasury(amount, source = 'tax') {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.treasury = Math.min(999999, (this.treasury || 0) + amount);
+    if (this.royalIncome && source && this.royalIncome[source] != null) this.royalIncome[source] += amount;
+  }
+
+  addRoyalStock(kind, amount) {
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    if (!(kind in this.stock)) return 0;
+    const cap = (this.stockCaps && this.stockCaps[kind]) ?? ROYAL_BASE_CAPS[kind] ?? 0;
+    const cur = this.stock[kind] || 0;
+    const add = Math.min(amount, Math.max(0, cap - cur));
+    if (add > 0) this.stock[kind] = cur + add;
+    return add;
+  }
+
+  deliverHoldingGoods(h, mult = 1) {
+    const scale = mult * (0.7 + 0.3 * (h.taxRate || 1));
+    this.addRoyalStock('grain', (1.2 + h.wealth * 0.03 + (h.kind === 'town' ? 0.3 : 0)) * scale);
+    this.addRoyalStock('wood', (1.0 + h.wealth * 0.025) * scale);
+    this.addRoyalStock('stone', (0.65 + (h.fort || 0) * 0.2 + h.wealth * 0.015) * scale);
+    this.addRoyalStock('iron', (0.18 + (h.fort || 0) * 0.12 + (h.charter ? 0.12 : 0)) * scale);
+  }
+
+  computeRoyalCaps() {
+    const caps = { ...ROYAL_BASE_CAPS };
+    for (const s of this.structures) {
+      if (!s.royal || !s.built) continue;
+      const def = ROYAL_BUILDINGS[s.type];
+      if (!def || !def.storage) continue;
+      const lvl = s.level || 1;
+      for (const [k, v] of Object.entries(def.storage)) caps[k] = (caps[k] || 0) + v * lvl;
+    }
+    this.stockCaps = caps;
+    for (const k of Object.keys(this.stock)) this.stock[k] = Math.min(this.stock[k], caps[k] ?? this.stock[k]);
+  }
+
+  fallbackRoyalClan() {
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    if (king && !king.dead && king.clan !== 'outlaw' && this.clanMap[king.clan] && this.clanMap[king.clan].pop > 0) return king.clan;
+    const c = this.clans.find(c => c.id !== 'outlaw' && !c.hidden && c.pop > 0);
+    return c ? c.id : 'red';
+  }
+
+  nearestHoldingTo(x, z) {
+    let best = null, bestD = Infinity;
+    for (const h of this.holdings || []) {
+      const d = (h.x - x) ** 2 + (h.z - z) ** 2;
+      if (d < bestD) { bestD = d; best = h; }
+    }
+    return best;
+  }
+
+  royalMusterPoint() {
+    const royalBuilt = this.structures.filter(s => s.royal && s.built);
+    const base = royalBuilt.find(s => s.type === 'keep') || royalBuilt[0] || null;
+    if (base) {
+      const hold = this.nearestHoldingTo(base.x, base.z);
+      let clanId = hold && hold.ownerClan ? hold.ownerClan : this.fallbackRoyalClan();
+      if (!this.clanMap[clanId] || clanId === 'outlaw' || this.clanMap[clanId].pop <= 0) clanId = this.fallbackRoyalClan();
+      return { x: base.x, z: base.z, clanId, source: base };
+    }
+    const hold = (this.holdings || []).find(h => h.id === 'emberhold' && h.ownerClan) || (this.holdings || []).find(h => h.ownerClan) || null;
+    if (hold) {
+      let clanId = hold.ownerClan || this.fallbackRoyalClan();
+      if (!this.clanMap[clanId] || clanId === 'outlaw' || this.clanMap[clanId].pop <= 0) clanId = this.fallbackRoyalClan();
+      return { x: hold.x, z: hold.z, clanId, source: null };
+    }
+    const c = this.clanMap[this.fallbackRoyalClan()] || this.clans[0];
+    return { x: c.center[0], z: c.center[1], clanId: c.id, source: null };
+  }
+
+  findRoyalMusterSpot(x, z) {
+    for (let tries = 0; tries < 28; tries++) {
+      const a = this.rand() * 6.283;
+      const rad = 1.9 + this.rand() * 2.8;
+      const px = clamp(x + Math.cos(a) * rad, -40, 40);
+      const pz = clamp(z + Math.sin(a) * rad, -40, 40);
+      if (isWater(px, pz)) continue;
+      if (this.structures.some(s => Math.hypot(s.x - px, s.z - pz) < (STRUCTURES[s.type]?.radius || 2) + 0.45)) continue;
+      return { x: px, z: pz };
+    }
+    return { x: clamp(x + 1.6, -40, 40), z: clamp(z + 1.6, -40, 40) };
+  }
+
+  canAfford(cost) {
+    if (!cost) return true;
+    for (const [k, v] of Object.entries(cost)) {
+      if (k === 'coin') { if ((this.treasury || 0) + 1e-6 < v) return false; }
+      else if ((this.stock[k] || 0) + 1e-6 < v) return false;
+    }
+    return true;
+  }
+
+  payCost(cost) {
+    if (!this.canAfford(cost)) return false;
+    for (const [k, v] of Object.entries(cost || {})) {
+      if (k === 'coin') this.treasury = Math.max(0, this.treasury - v);
+      else this.stock[k] = Math.max(0, (this.stock[k] || 0) - v);
+    }
+    return true;
+  }
+
+  refundCost(cost, frac = 0.5) {
+    if (!cost) return;
+    for (const [k, v] of Object.entries(cost)) {
+      const amt = Math.floor(v * frac + 0.5);
+      if (amt <= 0) continue;
+      if (k === 'coin') this.treasury = Math.min(999999, this.treasury + amt);
+      else this.addRoyalStock(k, amt);
+    }
+  }
+
+  royalSiteFree(x, z, def) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+    if (Math.hypot(x, z) > 41.5) return false;
+    if (isWater(x, z) || heightAt(x, z) < 0.42) return false;
+    const radius = STRUCTURES[def.type]?.radius || 2.2;
+    for (const s of this.structures) {
+      const sr = STRUCTURES[s.type]?.radius || 2;
+      if (Math.hypot(s.x - x, s.z - z) < radius + sr + 0.25) return false;
+    }
+    for (const r of this.resources) {
+      if (r.kind === 'runestone') {
+        if (Math.hypot(r.x - x, r.z - z) < radius + 1.2) return false;
+        continue;
+      }
+      if ((r.kind === 'tree' || r.kind === 'stone' || r.kind === 'iron' || r.kind === 'clay') && Math.hypot(r.x - x, r.z - z) < radius * 0.7) return false;
+    }
+    if (this.monoliths.some(m => Math.hypot(m.x - x, m.z - z) < radius + 3)) return false;
+    return true;
+  }
+
+  queueBuild(type, x, z) {
+    const def = ROYAL_BUILDINGS[type];
+    if (!def) return { ok: false, msg: 'Unknown structure' };
+    if (this.royalBuildQueue.length >= ROYAL_QUEUE_MAX) return { ok: false, msg: 'Construction queue is full' };
+    if (!this.canAfford(def.cost)) return { ok: false, msg: 'Not enough resources' };
+    if (!this.royalSiteFree(x, z, def)) return { ok: false, msg: 'Cannot build there — choose open land clear of other works' };
+    if (!this.payCost(def.cost)) return { ok: false, msg: 'Not enough resources' };
+    const st = {
+      id: this.structureId++, type: def.type, clan: 'crown', royal: true, owner: 'crown',
+      x, z, y: groundHeight(x, z), needs: {}, have: {}, built: false, progress: 0, version: 1,
+      createdAt: this.time, workers: new Set(), near: null, level: 1,
+    };
+    this.structures.push(st);
+    this.royalBuildQueue.push({
+      id: ++this.royalJobId, kind: 'build', type: def.id, structureId: st.id, x, z,
+      cost: { ...def.cost }, duration: def.time, elapsed: 0, paused: false, level: 1,
+    });
+    return { ok: true, msg: `${def.name} queued for construction` };
+  }
+
+  upgradeStructure(structureId) {
+    const s = this.structures.find(x => x.id === structureId && x.royal);
+    if (!s || !s.built) return { ok: false, msg: 'Only a completed crown structure can be upgraded' };
+    const def = ROYAL_BUILDINGS[s.type];
+    if (!def) return { ok: false, msg: 'Unknown structure' };
+    const lvl = s.level || 1;
+    if (lvl >= def.maxLevel) return { ok: false, msg: 'Already at maximum level' };
+    if (this.royalBuildQueue.length >= ROYAL_QUEUE_MAX) return { ok: false, msg: 'Construction queue is full' };
+    if (this.royalBuildQueue.some(j => j.kind === 'upgrade' && j.structureId === s.id)) return { ok: false, msg: 'Already being upgraded' };
+    const cost = royalUpgradeCost(def, lvl);
+    if (!this.canAfford(cost)) return { ok: false, msg: 'Not enough resources' };
+    if (!this.payCost(cost)) return { ok: false, msg: 'Not enough resources' };
+    this.royalBuildQueue.push({
+      id: ++this.royalJobId, kind: 'upgrade', type: def.id, structureId: s.id, x: s.x, z: s.z,
+      cost, duration: royalUpgradeTime(def, lvl), elapsed: 0, paused: false, level: lvl + 1,
+    });
+    return { ok: true, msg: `${def.name} upgrade queued for level ${lvl + 1}` };
+  }
+
+  recruitUnit(type) {
+    const def = ROYAL_UNITS[type];
+    if (!def) return { ok: false, msg: 'Unknown unit' };
+    if (this.royalTrainQueue.length >= ROYAL_QUEUE_MAX) return { ok: false, msg: 'Training queue is full' };
+    if (!this.canAfford(def.cost)) return { ok: false, msg: 'Not enough resources' };
+    const mp = this.royalMusterPoint();
+    if (!mp) return { ok: false, msg: 'No muster ground available' };
+    if (!this.payCost(def.cost)) return { ok: false, msg: 'Not enough resources' };
+    this.royalTrainQueue.push({
+      id: ++this.royalJobId, kind: 'train', unitType: def.id, type: def.id, x: mp.x, z: mp.z, clanId: mp.clanId,
+      cost: { ...def.cost }, duration: def.time, elapsed: 0, paused: false,
+    });
+    return { ok: true, msg: `${def.name} queued to muster` };
+  }
+
+  toggleRoyalJob(queueName, jobId) {
+    const q = queueName === 'build' ? this.royalBuildQueue : queueName === 'train' ? this.royalTrainQueue : null;
+    if (!q) return { ok: false, msg: 'Unknown queue' };
+    const job = q.find(j => j.id === jobId);
+    if (!job) return { ok: false, msg: 'Job not found' };
+    job.paused = !job.paused;
+    return { ok: true, msg: job.paused ? 'Work paused' : 'Work resumed' };
+  }
+
+  cancelRoyalJob(queueName, jobId) {
+    const q = queueName === 'build' ? this.royalBuildQueue : queueName === 'train' ? this.royalTrainQueue : null;
+    if (!q) return { ok: false, msg: 'Unknown queue' };
+    const idx = q.findIndex(j => j.id === jobId);
+    if (idx < 0) return { ok: false, msg: 'Job not found' };
+    const [job] = q.splice(idx, 1);
+    this.refundCost(job.cost, 0.5);
+    if (job.kind === 'build') {
+      const si = this.structures.findIndex(s => s.id === job.structureId && s.royal && !s.built);
+      if (si >= 0) this.structures.splice(si, 1);
+    }
+    return { ok: true, msg: job.kind === 'train' ? 'Training cancelled — half the cost returned' : 'Work cancelled — half the cost returned' };
+  }
+
+  processRoyalQueue(queue, dt, speed) {
+    if (!queue.length) return;
+    const head = queue[0];
+    if (head.paused) return;
+    if (head.kind === 'train' && this.aliveCount() >= MAX_POP + 8) return;
+    head.elapsed += dt * (speed || 1);
+    if (head.kind === 'build') {
+      const s = this.structures.find(x => x.id === head.structureId);
+      if (s) s.progress = clamp(head.elapsed / head.duration, 0, 1);
+    }
+    if (head.elapsed >= head.duration) {
+      const done = this.completeRoyalJob(head, queue);
+      if (!done) head.elapsed = head.duration;
+    }
+  }
+
+  completeRoyalJob(job, queue) {
+    if (job.kind === 'build') {
+      queue.shift();
+      const s = this.structures.find(x => x.id === job.structureId);
+      if (s) { s.built = true; s.progress = 1; s.level = job.level || 1; s.version++; }
+      this.computeRoyalCaps();
+      const def = ROYAL_BUILDINGS[job.type];
+      if (def) this.log(`${def.name} Rises`, `The Crown’s ${def.name.toLowerCase()} is completed${s ? ' on the valley floor' : ''}. Its works now feed the royal store and treasury.`, 'build');
+      return true;
+    }
+    if (job.kind === 'upgrade') {
+      queue.shift();
+      const s = this.structures.find(x => x.id === job.structureId && x.royal);
+      if (s) { s.level = job.level; s.version++; s.built = true; }
+      this.computeRoyalCaps();
+      const def = ROYAL_BUILDINGS[job.type];
+      if (def && s) this.log(`${def.name} Upgraded`, `The Crown’s ${def.name.toLowerCase()} is raised to level ${s.level}. Its output and stores increase.`, 'build');
+      return true;
+    }
+    if (job.kind === 'train') {
+      const a = this.spawnRoyalUnit(job);
+      if (!a) return false;
+      queue.shift();
+      const def = ROYAL_UNITS[job.unitType];
+      if (def) {
+        this.first(`royal_unit_${def.id}`, () => this.log(`The First ${def.name}`, `${a.name} is mustered as the Crown’s first ${def.name.toLowerCase()}, sworn to answer the royal summons.`, 'politics', true));
+      }
+      return true;
+    }
+    queue.shift();
+    return true;
+  }
+
+  spawnRoyalUnit(job) {
+    const def = ROYAL_UNITS[job.unitType];
+    if (!def) return null;
+    if (this.aliveCount() >= MAX_POP + 8) return null;
+    let clanId = job.clanId;
+    if (!clanId || clanId === 'outlaw' || !this.clanMap[clanId] || this.clanMap[clanId].pop <= 0) clanId = this.fallbackRoyalClan();
+    const spot = this.findRoyalMusterSpot(job.x, job.z);
+    const sex = this.rand() < 0.5 ? 'f' : 'm';
+    const a = this.createAgent({
+      clan: clanId, x: spot.x, z: spot.z, sex, age: 19 + this.rand() * 9,
+      generation: 2, hunger: 10 + this.rand() * 12,
+    });
+    a.isFounder = false;
+    a.royalTroop = true;
+    a.unitType = def.id;
+    a.weapon = def.weapon;
+    a.armor = def.armor || 0;
+    a.cloak = !!def.cloak;
+    a.maxHealth = def.health;
+    a.health = def.health;
+    a.loyalty = 78 + this.rand() * 15;
+    a.dominance = Math.max(48, a.dominance);
+    a.inv.food = Math.max(a.inv.food, 3);
+    return a;
+  }
+
+  updateRoyalEconomy(dt) {
+    this.computeRoyalCaps();
+    let taxRate = 0;
+    for (const h of this.holdings || []) {
+      if (h.crownDomain) taxRate += (this.holdingTaxDue(h) * 0.5) / (HOLDING_TAX_INTERVAL + 3);
+      else if (h.fealty === 'sworn') taxRate += this.holdingTaxDue(h) / (HOLDING_TAX_INTERVAL + 3);
+    }
+    let tollRate = 0, tradeRate = 0, buildSpeed = 1, trainSpeed = 1;
+    const prod = { grain: 0, wood: 0, stone: 0, iron: 0 };
+    for (const s of this.structures) {
+      if (!s.built) continue;
+      if (s.royal) {
+        const def = ROYAL_BUILDINGS[s.type];
+        if (!def) continue;
+        const lvl = s.level || 1;
+        if (def.produce) for (const [k, v] of Object.entries(def.produce)) prod[k] = (prod[k] || 0) + v * lvl;
+        if (def.trade) tradeRate += def.trade * lvl;
+        if (def.toll) tollRate += def.toll * lvl;
+        if (def.buildSpeed) buildSpeed += def.buildSpeed * lvl;
+        if (def.trainSpeed) trainSpeed += def.trainSpeed * lvl;
+      } else if (s.type === 'market') {
+        tollRate += 0.02;
+      }
+    }
+    let pacts = 0;
+    for (const [, p] of this.tradePacts) if (p.until > this.time) pacts++;
+    tollRate += pacts * 0.025;
+    tradeRate += pacts * 0.02;
+    if (this.marketDay.active) tradeRate += 0.18;
+    for (const k of Object.keys(prod)) if (prod[k] > 0) this.addRoyalStock(k, prod[k] * dt);
+    const cont = (tollRate + tradeRate) * dt;
+    if (cont > 0) {
+      this.treasury = Math.min(999999, (this.treasury || 0) + cont);
+      this.royalIncome.toll += tollRate * dt;
+      this.royalIncome.trade += tradeRate * dt;
+    }
+    this.royalBuildSpeed = buildSpeed;
+    this.royalTrainSpeed = trainSpeed;
+    this.royalRates = { tax: taxRate, toll: tollRate, trade: tradeRate };
+    this.processRoyalQueue(this.royalBuildQueue, dt, buildSpeed);
+    this.processRoyalQueue(this.royalTrainQueue, dt, trainSpeed);
+  }
+
+  royalReport() {
+    const qInfo = (q, speed) => q.map((j, idx) => {
+      const active = idx === 0;
+      const def = j.kind === 'train' ? ROYAL_UNITS[j.unitType] : ROYAL_BUILDINGS[j.type];
+      return {
+        id: j.id, kind: j.kind, type: j.type, unitType: j.unitType || null, structureId: j.structureId || null,
+        level: j.level || 1, name: def ? def.name : j.type, x: j.x, z: j.z,
+        paused: !!j.paused, active,
+        progress: active ? clamp(j.elapsed / j.duration, 0, 1) : 0,
+        elapsed: j.elapsed, duration: j.duration,
+        remaining: active ? Math.max(0, (j.duration - j.elapsed) / (speed || 1)) : null,
+      };
+    });
+    return {
+      treasury: this.treasury || 0,
+      stock: { ...this.stock }, caps: { ...this.stockCaps },
+      rates: { ...this.royalRates }, income: { ...this.royalIncome },
+      buildSpeed: this.royalBuildSpeed, trainSpeed: this.royalTrainSpeed,
+      queueMax: ROYAL_QUEUE_MAX,
+      buildQueue: qInfo(this.royalBuildQueue, this.royalBuildSpeed),
+      trainQueue: qInfo(this.royalTrainQueue, this.royalTrainSpeed),
+      structures: this.structures.filter(s => s.royal).map(s => {
+        const def = ROYAL_BUILDINGS[s.type];
+        return {
+          id: s.id, type: s.type, name: def ? def.name : s.type,
+          level: s.level || 1, maxLevel: def ? def.maxLevel : 1,
+          built: !!s.built, x: s.x, z: s.z,
+        };
+      }).sort((a, b) => a.id - b.id),
+    };
   }
 
   // ---------------------------------------------------------------------------

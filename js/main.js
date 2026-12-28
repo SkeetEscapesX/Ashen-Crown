@@ -1,6 +1,7 @@
 import {
   AshenSim, TECHS, TECH_ORDER, STRUCTURES, CLAN_DEFS, WEAPONS, ERA_NAMES, DAY_LENGTH,
   BRAIN_IN, BRAIN_HID, BRAIN_OUT, BRAIN_INPUTS, BRAIN_OUTPUTS, BRAIN_ACTIONS, SEASONS,
+  ROYAL_BUILDINGS, ROYAL_UNITS, royalUpgradeCost, royalUpgradeTime,
 } from './sim.js';
 import { AshenRenderer } from './render.js';
 
@@ -48,7 +49,7 @@ function start() {
     treeFocusId: null, treeData: null, treeView: null, treeRects: [], treeWorld: { w: 0, h: 0 }, treeAgentId: null,
     treePointers: new Map(), treeGestureMoved: false, treePinchStart: 0, treePinchZoom: 1, treePinchMid: null,
     selection: [], commandMode: null, groups: Array(10).fill(null), bindMode: false, boxSelect: false,
-    overlay: true,
+    overlay: true, economyTab: 'build', buildType: null,
   };
   try {
     renderer = new AshenRenderer(canvas, sim, {
@@ -65,6 +66,16 @@ function start() {
       onPlace(x, z) {
         if (!state.placeMode) return;
         const kind = state.placeMode;
+        if (kind === 'build') {
+          const type = state.buildType;
+          const res = sim.queueBuild(type, x, z);
+          if (res.ok) {
+            cancelPlacement();
+            flashHint(res.msg);
+            updateEconomyPanel(true);
+          } else flashHint(res.msg);
+          return;
+        }
         if (kind === 'monolith') sim.placeMonolith(x, z);
         else if (kind === 'smite') sim.powerSmite(x, z);
         cancelPlacement();
@@ -97,7 +108,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
-    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'),
+    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), economyPanel: $('economyPanel'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
   };
@@ -232,8 +243,10 @@ function start() {
     const btn = powerButtons[state.placeMode];
     if (btn) { btn.classList.remove('armed'); btn.querySelector('span').textContent = powerLabels[state.placeMode]; }
     state.placeMode = null;
+    state.buildType = null;
     renderer.setPlacement(null);
     restoreHint();
+    updateEconomyPanel(true);
   }
 
   // ---------------------------------------------------------------------------
@@ -313,6 +326,7 @@ function start() {
     if (d.regent) return 'Regent';
     if (d.heir) return 'Heir';
     if (d.claimant) return 'Claimant';
+    if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].role;
     if (a.clan === 'outlaw') return 'Outlaw';
     if (a.age < 16) return 'Child';
     if (a.weapon) return 'Warrior';
@@ -599,6 +613,27 @@ function start() {
   }
   function updatePlaceInspector(s) {
     const meta = STRUCTURES[s.type];
+    if (s.royal) {
+      const def = ROYAL_BUILDINGS[s.type];
+      const lvl = s.level || 1;
+      const job = sim.royalBuildQueue.find(j => j.kind === 'build' && j.structureId === s.id);
+      const pct = s.built ? 100 : Math.round((job ? Math.min(1, job.elapsed / job.duration) : (s.progress || 0)) * 100);
+      el.inspector.classList.add('royal');
+      el.tabs.hidden = true;
+      document.querySelectorAll('.insp-panel').forEach(p => { p.hidden = true; });
+      el.placeBody.hidden = false;
+      el.inspTitle.textContent = s.built ? `CROWN STRUCTURE · LEVEL ${lvl}` : `CROWN WORKS · ${pct}% BUILT`;
+      el.inspName.textContent = def ? def.name : (meta ? meta.name : 'Royal structure');
+      el.inspDot.style.background = '#e3c174'; el.inspDot.style.color = '#e3c174';
+      el.inspSub.textContent = s.built ? 'Raised by the royal economy' : (job && job.paused ? 'Construction paused' : 'Royal construction in progress');
+      el.placeDesc.textContent = def ? def.desc : (STRUCT_DESC[s.type] || '');
+      el.placeMeta.innerHTML = `
+        <div><span>Level</span><b>${lvl} / ${def ? def.maxLevel : 1}</b></div>
+        <div><span>Status</span><b>${s.built ? 'Complete' : (job && job.paused ? 'Paused' : pct + '% built')}</b></div>
+        <div class="need"><span>Effect</span><b>${esc(def ? buildingEffectText(def, lvl) : 'Royal works')}</b></div>`;
+      el.placeLocate.onclick = () => { renderer.focusOn(s.x, s.z, 1.9); };
+      return;
+    }
     const clan = sim.clanMap[s.clan] || { name: 'Clanless', tint: '#888' };
     el.inspector.classList.remove('royal');
     el.tabs.hidden = true;
@@ -635,6 +670,7 @@ function start() {
       const h = sim.holdingById ? sim.holdingById(a.lordOf) : null;
       if (h) out.push(`${a.sex === 'f' ? 'Lady' : 'Lord'} of ${h.name}`);
     }
+    if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType] && !d.highKing && !d.chief) out.push(`Crown ${ROYAL_UNITS[a.unitType].role}`);
     if (a.clan === 'outlaw' && !out.length) out.push('Outlaw');
     return out;
   }
@@ -656,6 +692,7 @@ function start() {
       const h = sim.holdingById ? sim.holdingById(a.lordOf) : null;
       if (h) return (a.sex === 'f' ? 'LADY OF ' : 'LORD OF ') + h.name.toUpperCase();
     }
+    if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].name.toUpperCase();
     if (a.clan === 'outlaw') return 'OUTLAW';
     if (a.age < 16) return 'CHILD';
     const parts = [];
@@ -1393,6 +1430,7 @@ function start() {
     updateCrownHud();
     updateTradeLedger(sim.tradeReport());
     updateHoldingsPanel();
+    updateEconomyPanel();
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -1704,8 +1742,309 @@ function start() {
     renderer.setRealmOverlay(state.overlay);
   }
 
+  // ---------------------------------------------------------------------------
+  // Royal economy: treasury, stockpiles, build/recruit/upgrade & queues
+  // ---------------------------------------------------------------------------
+  const ECON_STOCKS = ['grain', 'wood', 'stone', 'iron'];
+  const ECON_STOCK_LABELS = { grain: 'Grain', wood: 'Wood', stone: 'Stone', iron: 'Iron' };
+  let econShellReady = false;
+  let econMenuSig = '';
+  let econQueueSig = '';
+
+  function fmtEconRate(ratePerSec) {
+    const v = ratePerSec * 60;
+    if (v <= 0.001) return '0';
+    return v >= 10 ? v.toFixed(0) : v.toFixed(1);
+  }
+
+  function buildingEffectText(def, level = 1) {
+    const parts = [];
+    if (def.produce) for (const [k, v] of Object.entries(def.produce)) parts.push(`+${fmtEconRate(v * level)} ${ECON_STOCK_LABELS[k].toLowerCase()}/min`);
+    if (def.trade) parts.push(`+${fmtEconRate(def.trade * level)} coin/min trade`);
+    if (def.toll) parts.push(`+${fmtEconRate(def.toll * level)} coin/min tolls`);
+    if (def.buildSpeed) parts.push(`+${Math.round(def.buildSpeed * 100 * level)}% build speed`);
+    if (def.trainSpeed) parts.push(`+${Math.round(def.trainSpeed * 100 * level)}% training speed`);
+    if (def.storage) {
+      const entries = Object.entries(def.storage);
+      if (entries.length === 4 && entries.every(e => e[1] === entries[0][1])) parts.push(`all stores +${entries[0][1] * level}`);
+      else parts.push(entries.map(([k, v]) => `${ECON_STOCK_LABELS[k]} store +${v * level}`).join(', '));
+    }
+    return parts.join(' · ') || def.desc;
+  }
+
+  function costChipsHtml(cost) {
+    return ['coin', ...ECON_STOCKS].filter(k => cost && cost[k]).map(k =>
+      `<span class="cost-chip" data-ck="${k}" data-need="${cost[k]}">${cost[k]} ${k === 'coin' ? 'coin' : ECON_STOCK_LABELS[k].toLowerCase()}</span>`
+    ).join('');
+  }
+
+  function initEconomyPanel() {
+    if (!el.economyPanel || econShellReady) return;
+    el.economyPanel.innerHTML = `
+      <div class="econ-head">
+        <div><span class="eyebrow">Royal Economy</span><div class="econ-treasury"><span>Treasury</span><strong id="econTreasury">0</strong><em>coin</em></div></div>
+      </div>
+      <div class="econ-rates" id="econRates"></div>
+      <div class="econ-stock" id="econStock">${ECON_STOCKS.map(k => `<div class="econ-stock-row" data-stock="${k}"><span>${ECON_STOCK_LABELS[k]}</span><div class="econ-stock-bar"><i></i></div><b><em class="st-cur">0</em>/<span class="st-cap">0</span></b></div>`).join('')}</div>
+      <div class="econ-tabs" id="econTabs" role="tablist">
+        <button type="button" data-etab="build">Build</button>
+        <button type="button" data-etab="recruit">Recruit</button>
+        <button type="button" data-etab="upgrade">Upgrades</button>
+      </div>
+      <div class="econ-menu" id="econMenu"></div>
+      <div class="econ-queues" id="econQueues"></div>`;
+    econShellReady = true;
+    econMenuSig = '';
+    econQueueSig = '';
+  }
+
+  function updateEconomyPanel(force = false) {
+    if (!el.economyPanel) return;
+    if (!econShellReady) initEconomyPanel();
+    const rep = sim.royalReport();
+    const treasuryEl = document.getElementById('econTreasury');
+    if (treasuryEl) treasuryEl.textContent = Math.floor(rep.treasury).toLocaleString();
+    const ratesEl = document.getElementById('econRates');
+    if (ratesEl) {
+      const txt = `Taxes +${fmtEconRate(rep.rates.tax)}/min · Tolls +${fmtEconRate(rep.rates.toll)}/min · Trade +${fmtEconRate(rep.rates.trade)}/min`;
+      if (ratesEl.textContent !== txt) ratesEl.textContent = txt;
+    }
+    for (const k of ECON_STOCKS) {
+      const row = el.economyPanel.querySelector(`.econ-stock-row[data-stock="${k}"]`);
+      if (!row) continue;
+      const cur = rep.stock[k] || 0;
+      const cap = Math.max(1, rep.caps[k] || 0);
+      const pct = Math.max(0, Math.min(100, (cur / cap) * 100));
+      const fill = row.querySelector('.econ-stock-bar i'); if (fill) fill.style.width = pct.toFixed(1) + '%';
+      const curEl = row.querySelector('.st-cur'); if (curEl) curEl.textContent = Math.floor(cur);
+      const capEl = row.querySelector('.st-cap'); if (capEl) capEl.textContent = Math.floor(cap);
+      row.classList.toggle('full', cur >= cap - 0.01);
+      row.classList.toggle('low', cur < cap * 0.15);
+    }
+    el.economyPanel.querySelectorAll('[data-etab]').forEach(b => b.classList.toggle('active', b.dataset.etab === state.economyTab));
+    const builtStructs = rep.structures.filter(s => s.built).map(s => [s.id, s.type, s.level]);
+    const menuSig = JSON.stringify({
+      tab: state.economyTab,
+      armed: state.placeMode === 'build' ? state.buildType : null,
+      structs: builtStructs,
+      anyStructs: rep.structures.length,
+    });
+    if (force || menuSig !== econMenuSig) {
+      econMenuSig = menuSig;
+      renderEconomyMenu(rep);
+    }
+    updateEconomyMenuLive(rep);
+    const queueSig = JSON.stringify([
+      rep.buildQueue.map(j => [j.id, j.kind, j.type, j.level, j.paused]),
+      rep.trainQueue.map(j => [j.id, j.kind, j.unitType, j.paused]),
+    ]);
+    if (force || queueSig !== econQueueSig) {
+      econQueueSig = queueSig;
+      renderEconomyQueues(rep);
+    }
+    updateEconomyQueuesLive(rep);
+  }
+
+  function renderEconomyMenu(rep) {
+    const menu = document.getElementById('econMenu');
+    if (!menu) return;
+    let html = '';
+    if (state.economyTab === 'build') {
+      for (const def of Object.values(ROYAL_BUILDINGS)) {
+        html += `<div class="econ-item" data-econ-item="build:${def.id}" title="${esc(def.desc)}">
+          <div class="econ-info"><strong>${esc(def.name)}</strong><small>${esc(buildingEffectText(def, 1))}</small><div class="econ-cost">${costChipsHtml(def.cost)}<span class="econ-time">${def.time}s</span></div></div>
+          <button type="button" class="econ-act" data-build="${def.id}">Place</button>
+        </div>`;
+      }
+    } else if (state.economyTab === 'recruit') {
+      for (const def of Object.values(ROYAL_UNITS)) {
+        html += `<div class="econ-item" data-econ-item="unit:${def.id}" title="${esc(def.desc)}">
+          <div class="econ-info"><strong>${esc(def.name)}</strong><small>${esc(def.desc)}</small><div class="econ-cost">${costChipsHtml(def.cost)}<span class="econ-time">${def.time}s</span></div></div>
+          <button type="button" class="econ-act" data-unit="${def.id}">Train</button>
+        </div>`;
+      }
+    } else {
+      const built = rep.structures.filter(s => s.built);
+      if (!built.length) {
+        html = `<div class="econ-empty">No completed crown structures yet. Build one from the Build menu, then upgrade it here.</div>`;
+      } else {
+        for (const s of built) {
+          const def = ROYAL_BUILDINGS[s.type];
+          if (!def) continue;
+          const lvl = s.level || 1;
+          const max = lvl >= def.maxLevel;
+          if (max) {
+            html += `<div class="econ-item" data-econ-item="upgrade:${s.id}">
+              <div class="econ-info"><strong>${esc(def.name)} <i class="econ-lvl">Lv ${lvl}/${def.maxLevel}</i></strong><small>${esc(buildingEffectText(def, lvl))}</small><div class="econ-cost"><span class="econ-time">Maximum level reached</span></div></div>
+              <button type="button" class="econ-act" data-upgrade="${s.id}">Max</button>
+            </div>`;
+          } else {
+            const cost = royalUpgradeCost(def, lvl);
+            const time = royalUpgradeTime(def, lvl);
+            html += `<div class="econ-item" data-econ-item="upgrade:${s.id}" title="${esc(def.desc)}">
+              <div class="econ-info"><strong>${esc(def.name)} <i class="econ-lvl">Lv ${lvl}/${def.maxLevel}</i></strong><small>Next: ${esc(buildingEffectText(def, lvl + 1))}</small><div class="econ-cost">${costChipsHtml(cost)}<span class="econ-time">${Math.ceil(time)}s</span></div></div>
+              <button type="button" class="econ-act" data-upgrade="${s.id}">Upgrade</button>
+            </div>`;
+          }
+        }
+      }
+    }
+    menu.innerHTML = html;
+  }
+
+  function updateEconomyMenuLive(rep) {
+    const menu = document.getElementById('econMenu');
+    if (!menu) return;
+    const buildFull = rep.buildQueue.length >= rep.queueMax;
+    const trainFull = rep.trainQueue.length >= rep.queueMax;
+    menu.querySelectorAll('.econ-item').forEach(item => {
+      const btn = item.querySelector('.econ-act');
+      if (!btn) return;
+      let cost = null, disabled = false, armed = false;
+      if (btn.dataset.build) {
+        const def = ROYAL_BUILDINGS[btn.dataset.build];
+        if (!def) return;
+        cost = def.cost;
+        armed = state.placeMode === 'build' && state.buildType === def.id;
+        disabled = !armed && (!sim.canAfford(def.cost) || buildFull);
+        btn.textContent = armed ? 'Cancel' : (buildFull ? 'Queue full' : 'Place');
+      } else if (btn.dataset.unit) {
+        const def = ROYAL_UNITS[btn.dataset.unit];
+        if (!def) return;
+        cost = def.cost;
+        disabled = !sim.canAfford(def.cost) || trainFull;
+        btn.textContent = trainFull ? 'Queue full' : 'Train';
+      } else if (btn.dataset.upgrade) {
+        const s = rep.structures.find(x => x.id === Number(btn.dataset.upgrade));
+        if (!s) return;
+        const def = ROYAL_BUILDINGS[s.type];
+        if (!def) return;
+        const lvl = s.level || 1;
+        const max = lvl >= def.maxLevel;
+        const upgrading = rep.buildQueue.some(j => j.kind === 'upgrade' && j.structureId === s.id);
+        cost = max ? null : royalUpgradeCost(def, lvl);
+        disabled = max || upgrading || buildFull || (cost && !sim.canAfford(cost));
+        btn.textContent = max ? 'Max' : upgrading ? 'Upgrading' : buildFull ? 'Queue full' : 'Upgrade';
+      }
+      btn.disabled = disabled;
+      btn.classList.toggle('active', armed);
+      item.classList.toggle('armed', armed);
+      if (cost) {
+        item.querySelectorAll('.cost-chip').forEach(ch => {
+          const k = ch.dataset.ck;
+          const need = Number(ch.dataset.need);
+          const ok = k === 'coin' ? rep.treasury + 1e-6 >= need : (rep.stock[k] || 0) + 1e-6 >= need;
+          ch.classList.toggle('short', !ok);
+        });
+      }
+    });
+  }
+
+  function economyJobStatus(j) {
+    if (j.paused) return 'Paused';
+    if (!j.active) return 'Waiting';
+    if (j.kind === 'train' && j.remaining != null && j.remaining <= 0.05) return 'Camp full';
+    return `${Math.ceil(j.remaining)}s`;
+  }
+
+  function renderEconomyQueues(rep) {
+    const qEl = document.getElementById('econQueues');
+    if (!qEl) return;
+    const jobHtml = (queueName, j) => {
+      let title = '';
+      if (j.kind === 'build') title = `Building ${j.name}`;
+      else if (j.kind === 'upgrade') title = `Upgrade ${j.name} · Lv ${j.level}`;
+      else title = `Muster ${j.name}`;
+      const status = economyJobStatus(j);
+      return `<div class="econ-job ${j.paused ? 'paused' : j.active ? 'active' : ''}" data-queue="${queueName}" data-job="${j.id}">
+        <div class="econ-job-head"><strong>${esc(title)}</strong><em class="job-status">${esc(status)}</em><span class="econ-job-btns"><button type="button" data-pause-job="${j.id}" data-q="${queueName}" title="${j.paused ? 'Resume job' : 'Pause job'}">${j.paused ? 'Resume' : 'Pause'}</button><button type="button" data-cancel-job="${j.id}" data-q="${queueName}" title="Cancel job — half refunded">Cancel</button></span></div>
+        <div class="econ-job-bar"><i style="width:${Math.round((j.active ? j.progress : 0) * 100)}%"></i></div>
+      </div>`;
+    };
+    const rows = [];
+    if (rep.buildQueue.length) rows.push(`<div class="econ-queue-head">Construction <b>${rep.buildQueue.length}/${rep.queueMax}</b></div>` + rep.buildQueue.map(j => jobHtml('build', j)).join(''));
+    if (rep.trainQueue.length) rows.push(`<div class="econ-queue-head">Training <b>${rep.trainQueue.length}/${rep.queueMax}</b></div>` + rep.trainQueue.map(j => jobHtml('train', j)).join(''));
+    qEl.innerHTML = rows.join('') || '<div class="econ-empty">Construction and training queues are idle.</div>';
+  }
+
+  function updateEconomyQueuesLive(rep) {
+    const qEl = document.getElementById('econQueues');
+    if (!qEl) return;
+    for (const [qn, list] of [['build', rep.buildQueue], ['train', rep.trainQueue]]) {
+      for (const j of list) {
+        const row = qEl.querySelector(`.econ-job[data-queue="${qn}"][data-job="${j.id}"]`);
+        if (!row) continue;
+        const status = economyJobStatus(j);
+        const em = row.querySelector('.job-status');
+        if (em && em.textContent !== status) em.textContent = status;
+        const fill = row.querySelector('.econ-job-bar i');
+        if (fill) fill.style.width = Math.round((j.active ? j.progress : 0) * 100) + '%';
+        row.classList.toggle('paused', !!j.paused);
+        row.classList.toggle('active', !!j.active && !j.paused);
+      }
+    }
+  }
+
+  function startBuildPlacement(type) {
+    const def = ROYAL_BUILDINGS[type];
+    if (!def) return;
+    if (state.placeMode === 'build' && state.buildType === type) { cancelPlacement(); return; }
+    if (state.placeMode) cancelPlacement();
+    if (sim.royalBuildQueue.length >= 3) { flashHint('Construction queue is full'); return; }
+    if (!sim.canAfford(def.cost)) { flashHint('Not enough resources'); return; }
+    state.placeMode = 'build';
+    state.buildType = type;
+    renderer.setBuildPlacement(def);
+    if (state.selection.length) clearSelection();
+    el.inspector.hidden = true;
+    showHint(`Tap the valley floor to place a ${def.name}${isSmallScreen() ? '' : ' (Esc to cancel)'}`);
+    if (isSmallScreen()) closePanels();
+    updateEconomyPanel(true);
+  }
+
+  function bindEconomyPanel() {
+    if (!el.economyPanel) return;
+    initEconomyPanel();
+    el.economyPanel.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-etab]');
+      if (tab) { state.economyTab = tab.dataset.etab; updateEconomyPanel(true); return; }
+      const build = e.target.closest('[data-build]');
+      if (build) { if (build.disabled) return; startBuildPlacement(build.dataset.build); return; }
+      const unit = e.target.closest('[data-unit]');
+      if (unit) {
+        if (unit.disabled) return;
+        const res = sim.recruitUnit(unit.dataset.unit);
+        flashHint(res.msg);
+        updateEconomyPanel(true);
+        return;
+      }
+      const upg = e.target.closest('[data-upgrade]');
+      if (upg) {
+        if (upg.disabled) return;
+        const res = sim.upgradeStructure(Number(upg.dataset.upgrade));
+        flashHint(res.msg);
+        updateEconomyPanel(true);
+        return;
+      }
+      const pause = e.target.closest('[data-pause-job]');
+      if (pause) {
+        const res = sim.toggleRoyalJob(pause.dataset.q, Number(pause.dataset.pauseJob));
+        if (res.msg) flashHint(res.msg);
+        updateEconomyPanel(true);
+        return;
+      }
+      const cancel = e.target.closest('[data-cancel-job]');
+      if (cancel) {
+        const res = sim.cancelRoyalJob(cancel.dataset.q, Number(cancel.dataset.cancelJob));
+        if (res.msg) flashHint(res.msg);
+        updateEconomyPanel(true);
+      }
+    });
+  }
+
   function updateChronicle() {
-    const events = sim.events;    const newOnes = events.filter(e => e.id > state.lastEventId);
+    const events = sim.events;
+    const newOnes = events.filter(e => e.id > state.lastEventId);
     if (!newOnes.length) { if (!state.chronicleInit) state.chronicleInit = true; return; }
     state.lastEventId = events[events.length - 1].id;
     const wasInit = state.chronicleInit;
@@ -1917,6 +2256,7 @@ function start() {
   bindFamilyControls();
   bindRtsControls();
   bindHoldingsPanel();
+  bindEconomyPanel();
   window.addEventListener('resize', () => {
     renderer.resize();
     closePanels();
