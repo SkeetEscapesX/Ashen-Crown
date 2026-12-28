@@ -121,6 +121,9 @@ export class AshenRenderer {
     this.selectionIds = new Set();
     this.boxSelectMode = false;
     this.selectBoxEl = null;
+    this.realmOverlay = true;
+    this.holdingOverlay = new Map();
+    this.overlayInit = false;
     this.followId = null;
     this.clock = 0;
     this.lastTime = performance.now();
@@ -146,6 +149,7 @@ export class AshenRenderer {
     this.initWeather();
     this.initLights();
     this.initDomPlaceholders();
+    this.initRealmOverlay();
     this.bindControls();
     this.sync(0.016, true);
   }
@@ -1573,6 +1577,136 @@ export class AshenRenderer {
     this.selected = target;
   }
 
+  setRealmOverlay(on) {
+    this.realmOverlay = !!on;
+  }
+
+  initRealmOverlay() {
+    if (!this.sim || !this.sim.holdings || !this.sim.holdings.length) return;
+    const width = 0.28;
+    for (const h of this.sim.holdings) {
+      const poly = holdingVoronoiCell(h, this.sim.holdings, 42);
+      const pos = [], idx = [];
+      for (let i = 0; i < poly.length; i++) {
+        const p = poly[i], q = poly[(i + 1) % poly.length];
+        const len = Math.hypot(q.x - p.x, q.z - p.z);
+        if (len < 0.05) continue;
+        const nx = -(q.z - p.z) / len, nz = (q.x - p.x) / len;
+        const segs = Math.max(1, Math.ceil(len / 1.5));
+        const base = pos.length / 3;
+        for (let s = 0; s <= segs; s++) {
+          const t = s / segs;
+          const x = p.x + (q.x - p.x) * t, z = p.z + (q.z - p.z) * t;
+          const hw = width / 2;
+          const x1 = x + nx * hw, z1 = z + nz * hw, x2 = x - nx * hw, z2 = z - nz * hw;
+          pos.push(x1, groundHeight(x1, z1) + 0.09, z1, x2, groundHeight(x2, z2) + 0.09, z2);
+        }
+        for (let s = 0; s < segs; s++) {
+          const a = base + s * 2, b = a + 1, c = a + 2, d = a + 3;
+          idx.push(a, b, c, b, d, c);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx);
+      const ribbonMat = new THREE.MeshBasicMaterial({ color: 0xc9a25c, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+      const ribbon = new THREE.Mesh(geo, ribbonMat);
+      ribbon.renderOrder = 3; ribbon.frustumCulled = false;
+
+      const group = new THREE.Group();
+      const gy = groundHeight(h.x, h.z);
+      group.position.set(h.x, gy, h.z);
+      const ringGeo = new THREE.RingGeometry(0.5, 0.68, 20); ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0xc9a25c, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false });
+      const ring = new THREE.Mesh(ringGeo, ringMat); ring.position.y = 0.06; ring.renderOrder = 4; group.add(ring);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 2.6, 6), this.mats.woodDark);
+      pole.position.y = 1.3; pole.castShadow = true; group.add(pole);
+      const flagGeo = new THREE.PlaneGeometry(1.12, 0.66); flagGeo.translate(0.56, 0, 0);
+      const flagMat = new THREE.MeshBasicMaterial({ color: 0xc9a25c, transparent: true, opacity: 0.92, side: THREE.DoubleSide });
+      const flag = new THREE.Mesh(flagGeo, flagMat); flag.position.set(0.06, 2.18, 0); group.add(flag);
+      const glowMat = new THREE.SpriteMaterial({ map: this.glowTex, color: 0xc9a25c, transparent: true, opacity: 0.2, depthWrite: false, blending: THREE.AdditiveBlending });
+      const glow = new THREE.Sprite(glowMat); glow.scale.set(6.2, 6.2, 1); glow.position.y = 0.7; group.add(glow);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 252; canvas.height = 94;
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace; tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+      const labelMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+      const label = new THREE.Sprite(labelMat); label.renderOrder = 8; label.center.set(0.5, 0);
+
+      this.scene.add(ribbon, group, label);
+      this.holdingOverlay.set(h.id, { ribbon, ribbonMat, group, ring, ringMat, pole, flag, flagMat, glow, glowMat, label, labelMat, canvas, tex, sig: '' });
+    }
+    this.overlayInit = true;
+  }
+
+  drawHoldingOverlayLabel(o, h, status, clanColor) {
+    const ctx = o.canvas.getContext('2d');
+    const W = o.canvas.width, H = o.canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    const clanCss = `#${clanColor.toString(16).padStart(6, '0')}`;
+    const statusCss = `#${status.color.toString(16).padStart(6, '0')}`;
+    const borderCss = (status.key === 'sworn' || status.key === 'chartered') ? clanCss : statusCss;
+    const x = 3, y = 3, w = W - 6, hh = H - 6, r = 12;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + hh - r); ctx.quadraticCurveTo(x + w, y + hh, x + w - r, y + hh);
+    ctx.lineTo(x + r, y + hh); ctx.quadraticCurveTo(x, y + hh, x, y + hh - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(9,12,17,0.8)';
+    ctx.fill();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = borderCss; ctx.stroke();
+    ctx.fillStyle = clanCss; ctx.fillRect(8, 13, 4, H - 29);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = '700 22px Georgia, serif'; ctx.fillStyle = '#f3e9d7';
+    ctx.fillText(h.name, 20, 34);
+    const owner = h.ownerClan && this.sim.clanMap[h.ownerClan] ? this.sim.clanMap[h.ownerClan].name : 'Crown';
+    ctx.font = '600 12.5px ui-monospace, monospace'; ctx.fillStyle = borderCss;
+    ctx.fillText(`${owner} · ${status.label}`, 20, 55);
+    ctx.font = '600 13px ui-monospace, monospace'; ctx.fillStyle = '#ecd08d';
+    ctx.fillText(`Wealth ${Math.round(h.wealth)} · Garrison ${h.garrison || 0}${h.muster ? ' +' + h.muster : ''}`, 20, 77);
+    o.tex.needsUpdate = true;
+  }
+
+  syncRealmOverlay() {
+    if (!this.overlayInit) return;
+    const show = !!this.realmOverlay;
+    const ppu = this.pixelsPerUnit || 20;
+    const labelWpx = window.innerWidth < 760 ? 116 : 134;
+    for (const h of this.sim.holdings) {
+      const o = this.holdingOverlay.get(h.id);
+      if (!o) continue;
+      o.ribbon.visible = show; o.group.visible = show; o.label.visible = show;
+      if (!show) continue;
+      const status = holdingOverlayStatus(h, this.sim);
+      const clanColor = h.ownerClan && this.sim.clanMap[h.ownerClan] ? parseHexColor(this.sim.clanMap[h.ownerClan].tint) : 0xc9a25c;
+      const ribbonColor = (status.key === 'sworn' || status.key === 'chartered') ? clanColor : status.color;
+      o.ribbonMat.color.setHex(ribbonColor);
+      o.ribbonMat.opacity = status.key === 'rebel' ? 0.86 : status.key === 'refusing' ? 0.72 : 0.56;
+      o.flagMat.color.setHex(clanColor);
+      o.ringMat.color.setHex(clanColor);
+      o.glowMat.color.setHex(clanColor);
+      o.glowMat.opacity = 0.16 + (h.charter ? 0.05 : 0) + (status.key === 'rebel' ? 0.1 : 0);
+      o.flag.rotation.y = Math.sin(this.clock * 1.6 + h.x) * 0.14;
+      o.flag.scale.y = 1 + Math.sin(this.clock * 2.1 + h.z) * 0.03;
+      const w = labelWpx / ppu;
+      const hpx = w * (o.canvas.height / o.canvas.width) * ppu;
+      const anchorY = groundHeight(h.x, h.z) + 3.1;
+      o.label.scale.set(w, w * (o.canvas.height / o.canvas.width), 1);
+      o.label.position.set(h.x, anchorY, h.z);
+      const pp = this.projectPoint(h.x, anchorY, h.z);
+      o.label.visible = show && pp.x > labelWpx / 2 + 4 && pp.x < window.innerWidth - labelWpx / 2 - 4 && pp.y - hpx > 100 && pp.y < window.innerHeight - 64;
+      const lord = h.lordId ? this.sim.agent(h.lordId) : null;
+      const sig = `${h.id}|${h.ownerClan || ''}|${lord && !lord.dead ? lord.name : ''}|${h.fealty}|${h.charter ? 1 : 0}|${Math.round(h.wealth)}|${h.garrison || 0}|${h.muster || 0}|${status.key}|${this.sim.kingId || ''}`;
+      if (sig !== o.sig) {
+        o.sig = sig;
+        this.drawHoldingOverlayLabel(o, h, status, clanColor);
+      }
+    }
+  }
+
   setFollow(id) {
     this.followId = id;
   }
@@ -1627,6 +1761,7 @@ export class AshenRenderer {
     this.syncAnimals();
     this.syncCaravans();
     this.syncDecals();
+    this.syncRealmOverlay();
     this.resourceUpdateTimer -= dt;
     if (this.resourceUpdateTimer <= 0) {
       this.resourceUpdateTimer = 0.3;
@@ -1643,6 +1778,50 @@ export class AshenRenderer {
   render() {
     this.renderer.render(this.scene, this.camera);
   }
+}
+
+function clipHoldingPolygon(poly, a, b) {
+  if (!poly.length) return [];
+  const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
+  const nx = b.x - a.x, nz = b.z - a.z;
+  const val = p => (p.x - mx) * nx + (p.z - mz) * nz;
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length];
+    const vp = val(p), vq = val(q);
+    if (vp <= 0) out.push(p);
+    if ((vp <= 0 && vq > 0) || (vp > 0 && vq <= 0)) {
+      const t = vp / (vp - vq);
+      out.push({ x: p.x + (q.x - p.x) * t, z: p.z + (q.z - p.z) * t });
+    }
+  }
+  return out;
+}
+
+function holdingVoronoiCell(hold, holdings, half = 42) {
+  let poly = [{ x: -half, z: -half }, { x: half, z: -half }, { x: half, z: half }, { x: -half, z: half }];
+  for (const other of holdings) {
+    if (other === hold) continue;
+    poly = clipHoldingPolygon(poly, hold, other);
+    if (!poly.length) break;
+  }
+  return poly;
+}
+
+function parseHexColor(hex) {
+  const n = parseInt(String(hex || '#c9a25c').replace('#', ''), 16);
+  return Number.isFinite(n) ? n : 0xc9a25c;
+}
+
+function holdingOverlayStatus(h, sim) {
+  const lord = h.lordId ? sim.agent(h.lordId) : null;
+  if (!h.ownerClan || h.crownDomain) return { key: 'crown', label: 'Crown demesne', color: 0xc9a25c };
+  if (!lord || lord.dead) return { key: 'vacant', label: 'Vacant', color: 0x928a7c };
+  if (h.fealty === 'rebellious') return { key: 'rebel', label: 'In revolt', color: 0xd45848 };
+  if (h.fealty === 'refusing') return { key: 'refusing', label: 'Refuses dues', color: 0xd99a3e };
+  if (h.fealty === 'independent') return { key: 'independent', label: 'Independent', color: 0x9a7ad0 };
+  if (h.charter) return { key: 'chartered', label: 'Chartered', color: 0xe3c174 };
+  return { key: 'sworn', label: 'Sworn', color: 0x9fb4c7 };
 }
 
 function isWaterAt(x, z) { return heightAt(x, z) < WATER_Y - 0.04; }

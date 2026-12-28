@@ -271,6 +271,17 @@ export const CLAN_DEFS = [
   { id: 'outlaw', name: 'Outlaws', tint: '#3c3542', dark: '#1c1822', center: [-28, -22], hidden: true },
 ];
 
+export const HOLDING_DEFS = [
+  { id: 'emberhold', name: 'Emberhold', kind: 'seat', clan: 'red', x: -9, z: 4 },
+  { id: 'dunmoor', name: 'Dunmoor', kind: 'town', clan: 'red', x: -18, z: 12 },
+  { id: 'cinderfell', name: 'Cinderfell', kind: 'seat', clan: 'ash', x: 9, z: 5 },
+  { id: 'stoneford', name: 'Stoneford', kind: 'town', clan: 'ash', x: 18, z: 12 },
+  { id: 'frostmere', name: 'Frostmere', kind: 'seat', clan: 'stag', x: 0, z: -10 },
+  { id: 'mistwood', name: 'Mistwood', kind: 'town', clan: 'stag', x: 0, z: -21 },
+];
+const HOLDING_NEGLECT_AFTER = 110;
+const HOLDING_TAX_INTERVAL = 28;
+
 const NAME_FIRST = ['Aldric', 'Bryn', 'Edda', 'Gorm', 'Hilda', 'Ivar', 'Mira', 'Osric', 'Runa', 'Torsten', 'Ysolde', 'Wulfric', 'Ansel', 'Bera', 'Cedric', 'Dagna', 'Eirik', 'Freya', 'Gareth', 'Hedda', 'Leofric', 'Morwen', 'Njal', 'Orla', 'Piers', 'Quenna', 'Rurik', 'Sigrid', 'Tobin', 'Ulla', 'Viggo', 'Wyn', 'Aelfric', 'Brunhild', 'Cuthbert', 'Dagny', 'Edmund', 'Fenna', 'Godric', 'Hrefna', 'Ingmar', 'Jorunn', 'Ketil', 'Linnet', 'Merek', 'Nesta', 'Odo', 'Pavia', 'Ragna', 'Snorri', 'Thea', 'Ulric', 'Verity', 'Wendel', 'Yara', 'Aeden', 'Bodil', 'Cnut', 'Dagmar', 'Ewan', 'Frida', 'Gunnar', 'Halldora', 'Ivar', 'Jorund', 'Kara', 'Lothar', 'Maren', 'Nori', 'Osk', 'Runa', 'Sven', 'Thora', 'Ulf', 'Vera', 'Wystan'];
 const NAME_EPITHET = ['the Quick', 'the Grey', 'the Wolf', 'the Unbowed', 'the Ashen', 'the Elder', 'the Far-Walked', 'the Keen', 'the Quiet', 'the Forge-Scarred', 'the Star-Called', 'the Heavy-Handed', 'the Raven-Eyed', 'the Hearth-Keeper'];
 const RUNESTONES = [{ x: -6, z: -5 }, { x: 8, z: 17 }, { x: 22, z: -4 }];
@@ -357,6 +368,14 @@ export class AshenSim {
     this.tradeBook = new Map();
     this.tradeT = 0;
     this.marketT = 0;
+
+    this.holdings = [];
+    this.holdingMap = {};
+    this.holdingsReady = false;
+    this.holdCheckT = 0;
+    this.crownDues = 0;
+    this.royalLevies = 0;
+    this.lastKingIdForHoldings = null;
 
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
@@ -581,6 +600,7 @@ export class AshenSim {
       clan.marketId = this.placeMarketStall(clan).id;
     }
     this.assignChiefs(true);
+    this.setupHoldings();
   }
 
   placeMarketStall(clan) {
@@ -1625,6 +1645,7 @@ export class AshenSim {
     this.updateAgents(dt);
     this.updateClans(dt);
     this.updateTrade(dt);
+    this.updateHoldings(dt);
     this.updateCrises(dt);
     this.updatePlague(dt);
     this.updateBones(dt);
@@ -2643,6 +2664,514 @@ export class AshenSim {
   }
 
   // ---------------------------------------------------------------------------
+  // Feudal holdings, lords and fealty
+  // ---------------------------------------------------------------------------
+
+  holdingById(id) { return this.holdingMap[id] || null; }
+
+  holdingLordTitle(h, lord = null) {
+    if (!lord && h.lordId) lord = this.agent(h.lordId);
+    if (!lord) return h.kind === 'seat' ? 'Chief' : 'Lord';
+    const clan = h.ownerClan ? this.clanMap[h.ownerClan] : null;
+    if (h.kind === 'seat' && clan && clan.leaderId === lord.id) return `Chief of ${h.name}`;
+    return `${lord.sex === 'f' ? 'Lady' : 'Lord'} of ${h.name}`;
+  }
+
+  liegeName() {
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    return king && !king.dead ? `High King ${king.name}` : 'the High Crown';
+  }
+
+  initialHoldingLoyalty(lord) {
+    return clamp(48 + (lord ? (lord.genome.loyalty - 0.5) * 30 + (lord.loyalty - 50) * 0.15 : 0) + this.rand() * 8, 32, 76);
+  }
+
+  initialHoldingAmbition(lord) {
+    return clamp(22 + (lord ? lord.genome.dominance * 32 + lord.genome.greed * 22 : 15) + this.rand() * 8, 8, 82);
+  }
+
+  pickHoldingLord(clanId, excludeIds = null, usedIds = null, preferLeader = false) {
+    const clan = this.clanMap[clanId];
+    if (!clan) return null;
+    const candidates = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 16 && !(excludeIds && excludeIds.has(a.id)));
+    if (!candidates.length) return null;
+    if (preferLeader) {
+      const lead = clan.leaderId ? this.agent(clan.leaderId) : null;
+      if (lead && !lead.dead && lead.clan === clanId && !(excludeIds && excludeIds.has(lead.id))) return lead;
+    }
+    let pool = candidates.filter(a => !usedIds || !usedIds.has(a.id));
+    if (!pool.length) pool = candidates;
+    const notKing = pool.filter(a => a.id !== this.kingId);
+    if (notKing.length) pool = notKing;
+    pool.sort((a, b) => this.meritScore(b) - this.meritScore(a));
+    if (!preferLeader) {
+      const noble = pool.find(a => a.id !== clan.leaderId && a.id !== clan.heirId && a.id !== clan.regentId);
+      if (noble) return noble;
+      const notLeader = pool.find(a => a.id !== clan.leaderId);
+      if (notLeader) return notLeader;
+    }
+    return pool[0] || null;
+  }
+
+  setupHoldings() {
+    if (this.holdingsReady) return;
+    const used = new Set();
+    for (const def of HOLDING_DEFS) {
+      const owner = this.clanMap[def.clan];
+      let lord = null;
+      if (def.kind === 'seat') lord = owner && owner.leaderId ? this.agent(owner.leaderId) : null;
+      if (lord && (lord.dead || lord.clan !== def.clan)) lord = null;
+      if (!lord) lord = this.pickHoldingLord(def.clan, null, used, def.kind === 'seat');
+      if (!lord) lord = this.pickHoldingLord(def.clan, null, null, false);
+      if (lord) used.add(lord.id);
+      const h = {
+        id: def.id, name: def.name, kind: def.kind, x: def.x, z: def.z,
+        ownerClan: def.clan, lordId: lord ? lord.id : null,
+        charter: false, taxRate: 1, fealty: 'sworn',
+        loyalty: this.initialHoldingLoyalty(lord), ambition: this.initialHoldingAmbition(lord),
+        wealth: 9 + this.rand() * 7, fort: 0, garrison: 2, muster: 0, musterUntil: 0,
+        levyCalledUntil: 0, levyReadyAt: 0, levyCount: 0, leviesRaised: 0,
+        taxArrears: 0, taxesPaid: 0, lastTaxDue: 0, lastTaxPaid: 0,
+        nextTaxAt: this.time + 22 + this.rand() * 10,
+        nextThinkAt: this.time + 4 + this.rand() * 6,
+        lastRoyalAt: this.time, refuseSince: 0, rebelSince: 0, defectAt: 0,
+        crownDomain: false, lordSince: this.time, lastMusterLog: -999,
+      };
+      this.holdings.push(h);
+      this.holdingMap[h.id] = h;
+    }
+    this.holdingsReady = true;
+    this.lastKingIdForHoldings = this.kingId;
+    this.refreshTitles();
+    this.log('The Valley Is Divided', 'Six holdings are named across the valley — Emberhold, Dunmoor, Cinderfell, Stoneford, Frostmere and Mistwood. Each chief or lord holds a seat and swears fealty to the High Crown, owing dues and warriors when the Crown calls.', 'politics', true);
+  }
+
+  holdingTaxDue(h) {
+    return (0.55 + h.wealth * 0.025 + h.fort * 0.12) * (h.taxRate || 1) * (h.charter ? 1 : 0.5) * (h.kind === 'seat' ? 1.15 : 0.85);
+  }
+
+  holdingLevyDue(h) {
+    return Math.max(1, Math.floor((h.garrison || 0) * (h.charter ? 0.32 : 0.18)));
+  }
+
+  ensureHoldings(log = true) {
+    if (!this.holdings || !this.holdings.length) return;
+    let dirty = false;
+    const assignedNow = new Set();
+    for (const h of this.holdings) {
+      const current = h.lordId ? this.agent(h.lordId) : null;
+      if (current && !current.dead) continue;
+      if (h.lordId && (!current || current.dead)) {
+        if (log && current) this.log('A Lord Dies', `${current.name}, ${this.holdingLordTitle(h, current)}, has died. ${h.name} waits for a new lord to take up the seat.`, 'succession');
+        h.lordId = null;
+        dirty = true;
+      }
+      if (!h.ownerClan || h.crownDomain) continue;
+      const clan = this.clanMap[h.ownerClan];
+      if (!clan || clan.pop <= 0) continue;
+      const used = new Set(assignedNow);
+      for (const x of this.holdings) {
+        if (x === h || !x.lordId) continue;
+        const xl = this.agent(x.lordId);
+        if (xl && !xl.dead) used.add(x.lordId);
+      }
+      let next = null;
+      if (h.kind === 'seat' && clan.leaderId) {
+        const leader = this.agent(clan.leaderId);
+        if (leader && !leader.dead && leader.clan === h.ownerClan) next = leader;
+      }
+      if (!next) next = this.pickHoldingLord(h.ownerClan, null, used, false);
+      if (next) {
+        assignedNow.add(next.id);
+        h.lordId = next.id;
+        h.fealty = 'sworn';
+        h.loyalty = this.initialHoldingLoyalty(next) + (h.charter ? 8 : 0);
+        h.ambition = this.initialHoldingAmbition(next);
+        h.lordSince = this.time;
+        h.lastRoyalAt = this.time;
+        h.refuseSince = 0; h.rebelSince = 0;
+        if (log) this.log('A New Lord Is Sworn', `${next.name} takes up ${h.name} as ${this.holdingLordTitle(h, next)} and swears fealty to ${this.liegeName()}, owing dues and warriors in exchange for the holding’s protection.`, 'politics');
+        dirty = true;
+      }
+    }
+    if (dirty) this.refreshTitles();
+  }
+
+  setHoldingFealty(h, fealty, opts = {}) {
+    const prev = h.fealty;
+    if (prev === fealty) return;
+    h.fealty = fealty;
+    h.since = this.time;
+    const lord = h.lordId ? this.agent(h.lordId) : null;
+    const lordName = lord && !lord.dead ? lord.name : 'the lord';
+    if (fealty === 'refusing') {
+      h.refuseSince = this.time;
+      this.log('Taxes Withheld', `${lordName} of ${h.name} refuses to pay dues to ${this.liegeName()}. Grievances go unanswered, and the holding keeps its grain and silver.`, 'politics', true);
+    } else if (fealty === 'rebellious') {
+      h.rebelSince = this.time;
+      h.muster = Math.min(4, 1 + Math.floor((h.garrison || 2) / 4));
+      h.musterUntil = this.time + 50;
+      this.log('A Lord Rebels', `${lordName} of ${h.name} renounces their oath to ${this.liegeName()} and raises retainers in open revolt. Dues are withheld until the quarrel is settled or the lord is pardoned.`, 'politics', true);
+    } else if (fealty === 'sworn') {
+      h.refuseSince = 0; h.rebelSince = 0;
+      if (!opts.quiet && (prev === 'refusing' || prev === 'rebellious' || prev === 'independent')) {
+        this.log('An Oath Is Renewed', `${h.name} returns to its fealty. ${lordName} swears again to ${this.liegeName()}, and the dues of the holding resume.`, 'politics');
+      }
+    }
+  }
+
+  defectHolding(h) {
+    const lord = h.lordId ? this.agent(h.lordId) : null;
+    const oldOwner = h.ownerClan;
+    const oldName = oldOwner && this.clanMap[oldOwner] ? this.clanMap[oldOwner].name : 'the Crown';
+    let target = null;
+    if (this.kingCrisis) {
+      for (const cl of this.kingCrisis.claimants) {
+        const a = this.agent(cl.id);
+        if (a && !a.dead && a.clan !== oldOwner) { target = this.clanMap[a.clan]; break; }
+      }
+    }
+    if (!target) {
+      const others = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && c.pop > 0 && c.id !== oldOwner && c.leaderId && this.agent(c.leaderId) && !this.agent(c.leaderId).dead);
+      others.sort((a, b) => (b.pop + b.structures * 2) - (a.pop + a.structures * 2));
+      target = others[0] || null;
+    }
+    h.charter = false; h.taxArrears = 0; h.refuseSince = 0; h.rebelSince = 0; h.defectAt = this.time;
+    h.loyalty = 58; h.lastRoyalAt = this.time;
+    if (target) {
+      const targetLeader = target.leaderId ? this.agent(target.leaderId) : null;
+      h.ownerClan = target.id;
+      h.fealty = 'sworn';
+      this.log('A Lord Defects', `${lord ? lord.name : 'The lord'} of ${h.name} turns from ${oldName} and swears fealty to the ${target.name}${targetLeader ? ' and its chief ' + targetLeader.name : ''}. The holding’s banner changes, and its dues now flow to a new liege.`, 'politics', true);
+    } else {
+      h.fealty = 'independent';
+      this.log('A Lord Renounces the Crown', `${lord ? lord.name : 'The lord'} of ${h.name} casts off all oaths. ${h.name} stands alone, paying dues to no liege and answering no levy.`, 'politics', true);
+    }
+    if (lord) h.ambition = clamp(h.ambition - 6, 0, 100);
+    this.refreshTitles();
+  }
+
+  lordAutonomy(h, lord, neglected) {
+    const owner = h.ownerClan ? this.clanMap[h.ownerClan] : null;
+    let feudWith = null;
+    if (owner) {
+      for (const key of this.feuds) {
+        const [a, b] = key.split('|');
+        if (a === owner.id) { feudWith = b; break; }
+        if (b === owner.id) { feudWith = a; break; }
+      }
+    }
+    const restless = h.fealty === 'rebellious' || h.fealty === 'refusing';
+    // Build: lords invest their wealth in watchtowers and stronger defenses.
+    if (h.wealth >= 13 && h.fort < 3 && (this.feuds.size > 0 || h.ambition > 55 || h.fort === 0)) {
+      h.wealth -= 10; h.fort += 1;
+      const key = `hold_fort_${h.id}_${h.fort}`;
+      if (!this.milestones.has(key)) {
+        this.milestones.add(key);
+        this.log('A Lord Builds', `${lord.name} of ${h.name} sets hands to ${h.fort === 1 ? 'a watchtower and palisade' : 'higher walls and a stone watch-post'}, strengthening the holding’s defenses.`, 'build');
+      }
+      return;
+    }
+    // Muster: feuds or a broken oath bring out the lord's retainers.
+    if ((!h.musterUntil || h.musterUntil <= this.time) && (feudWith || restless) && (h.garrison || 0) >= 3 && this.rand() < 0.45) {
+      const targetHold = feudWith ? this.holdings.find(x => x.ownerClan === feudWith && x.lordId) : null;
+      const tx = targetHold ? targetHold.x : (owner ? owner.center[0] : h.x);
+      const tz = targetHold ? targetHold.z : (owner ? owner.center[1] : h.z);
+      const clanId = owner ? owner.id : lord.clan;
+      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order)
+        .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
+      const squad = pool.slice(0, Math.min(2, 1 + Math.floor((h.garrison || 3) / 4) + (restless ? 1 : 0))).map(a => a.id);
+      if (!squad.length) return;
+      h.muster = squad.length;
+      h.musterUntil = this.time + 40;
+      if (feudWith && targetHold) this.commandUnits(squad, 'attack', { x: tx, z: tz });
+      else this.commandUnits(squad, 'move', { x: tx, z: tz });
+      if (this.time - (h.lastMusterLog || -999) > 90) {
+        h.lastMusterLog = this.time;
+        this.log(restless ? 'Retainers Are Raised' : 'A Lord Musters Retainers', `${lord.name} of ${h.name} calls up ${squad.length} retainer${squad.length === 1 ? '' : 's'} to ${restless ? 'guard the holding and press the quarrel' : 'march with the clan against its rivals'}.`, 'war');
+      }
+    }
+  }
+
+  updateHoldings(dt) {
+    if (!this.holdings || !this.holdings.length) return;
+    this.holdCheckT -= dt;
+    if (this.holdCheckT <= 0) {
+      this.holdCheckT = 0.7;
+      this.ensureHoldings(true);
+    }
+    if (this.kingId !== this.lastKingIdForHoldings) {
+      const was = this.lastKingIdForHoldings;
+      this.lastKingIdForHoldings = this.kingId;
+      if (this.kingId && was !== this.kingId) {
+        this.log('The Lords Swear Fealty', `With ${this.liegeName()} upon the high seat, the sworn lords and chiefs of the valley renew their oaths and their obligations of dues, levies and military service.`, 'politics');
+      }
+    }
+    for (const h of this.holdings) {
+      if (h.musterUntil && h.musterUntil <= this.time) { h.muster = 0; h.musterUntil = 0; }
+      const lord = h.lordId ? this.agent(h.lordId) : null;
+      if (!lord || lord.dead) {
+        h.garrison = h.crownDomain ? 1 : 0;
+        if (h.crownDomain) h.wealth = clamp(h.wealth + dt * 0.018, 0, 100);
+        h.levyDue = 0;
+        continue;
+      }
+      const owner = h.ownerClan ? this.clanMap[h.ownerClan] : null;
+      const ownerHolds = owner ? Math.max(1, this.holdings.filter(x => x.ownerClan === owner.id).length) : 1;
+      const sharePop = owner ? owner.pop / ownerHolds : 1.5;
+      const shareStruct = owner ? owner.structures / ownerHolds : 0;
+      let hasPact = false;
+      if (owner) {
+        for (const [key, p] of this.tradePacts) {
+          if (p.until <= this.time) continue;
+          const [a, b] = key.split('|');
+          if (a === owner.id || b === owner.id) { hasPact = true; break; }
+        }
+      }
+      const chartered = h.charter ? 1 : 0;
+      const fealtyMult = h.fealty === 'sworn' ? 1 : h.fealty === 'refusing' ? 0.88 : h.fealty === 'rebellious' ? 0.75 : 0.85;
+      const income = (0.045 + sharePop * 0.0035 + shareStruct * 0.016 + chartered * 0.022 + (hasPact ? 0.015 : 0) + (h.kind === 'town' ? 0.01 : 0)) * fealtyMult;
+      h.wealth = clamp(h.wealth + dt * income, 0, 120);
+      h.garrison = clamp(1 + Math.floor(h.wealth / 9) + h.fort * 2 + (h.kind === 'seat' ? 1 : 0) + chartered + Math.floor(Math.min(6, sharePop / 3)), 0, 30);
+      if (this.time >= (h.nextTaxAt || 0)) {
+        h.nextTaxAt = this.time + HOLDING_TAX_INTERVAL + this.rand() * 6;
+        const due = this.holdingTaxDue(h);
+        h.lastTaxDue = due;
+        if (h.fealty === 'sworn') {
+          const paid = Math.min(h.wealth, due);
+          h.wealth -= paid; h.taxesPaid += paid; h.lastTaxPaid = paid;
+          this.crownDues += paid;
+          h.taxArrears = Math.max(0, h.taxArrears - 0.5);
+        } else {
+          h.lastTaxPaid = 0;
+          h.taxArrears = Math.min(999, (h.taxArrears || 0) + due);
+        }
+      }
+      const neglected = this.time - h.lastRoyalAt > HOLDING_NEGLECT_AFTER;
+      const heavy = h.taxRate >= 1.5;
+      const light = h.taxRate <= 0.6;
+      let target = 52 + (h.charter ? 13 : 0) + (light ? 8 : heavy ? -15 : 0) + (this.kingId ? 4 : 0);
+      if (neglected) target -= 17;
+      if (h.fealty === 'refusing') target -= 4;
+      if (h.fealty === 'rebellious') target -= 8;
+      if (this.kingCrisis) target -= 5;
+      target += (lord.genome.loyalty - 0.5) * 18;
+      h.loyalty = clamp(h.loyalty + clamp(target - h.loyalty, -1, 1) * dt * 0.05, 0, 100);
+      const ambTarget = clamp(18 + lord.genome.dominance * 30 + lord.genome.greed * 22 + h.garrison * 1.8 + (neglected ? 12 : 0) + (h.fealty === 'rebellious' ? 8 : 0), 0, 100);
+      h.ambition = clamp(h.ambition + clamp(ambTarget - h.ambition, -1, 1) * dt * 0.025, 0, 100);
+      if (h.fealty === 'sworn') {
+        if (h.loyalty < 36 && (heavy || neglected || h.taxArrears > 1.5 || this.kingCrisis)) this.setHoldingFealty(h, 'refusing');
+      } else if (h.fealty === 'refusing') {
+        if (h.loyalty > 50 && !heavy) this.setHoldingFealty(h, 'sworn');
+        else if (h.loyalty < 21 || (h.loyalty < 32 && h.ambition > 70)) this.setHoldingFealty(h, 'rebellious');
+      } else if (h.fealty === 'rebellious') {
+        if (h.loyalty > 58) this.setHoldingFealty(h, 'sworn');
+        else if (this.time - (h.rebelSince || 0) > 26 && h.ambition > 45) this.defectHolding(h);
+      }
+      if (this.time >= (h.nextThinkAt || 0)) {
+        h.nextThinkAt = this.time + 6 + this.rand() * 7;
+        this.lordAutonomy(h, lord, neglected);
+      }
+      h.levyDue = this.holdingLevyDue(h);
+      h.levyCalled = (h.levyCalledUntil || 0) > this.time;
+    }
+  }
+
+  regrantCandidates(holdId) {
+    const h = this.holdingById(holdId);
+    if (!h) return [];
+    const seen = new Set();
+    const out = [];
+    const add = (a) => {
+      if (!a || a.dead || a.age < 16 || a.clan === 'outlaw' || seen.has(a.id) || h.lordId === a.id) return;
+      seen.add(a.id);
+      const own = this.holdings.find(x => x !== h && x.lordId === a.id);
+      out.push({
+        id: a.id, name: a.name, clanName: this.clanMap[a.clan]?.name || '',
+        holding: own ? own.name : '',
+      });
+    };
+    for (const c of this.clans) {
+      if (c.id === 'outlaw' || c.hidden) continue;
+      if (c.leaderId) add(this.agent(c.leaderId));
+    }
+    for (const x of this.holdings) if (x.lordId) add(this.agent(x.lordId));
+    out.sort((a, b) => a.clanName.localeCompare(b.clanName) || a.name.localeCompare(b.name));
+    return out.slice(0, 12);
+  }
+
+  holdingReport() {
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    const liege = king && !king.dead ? `High King ${king.name}` : 'the High Crown';
+    let chartered = 0, sworn = 0, refusing = 0, rebellious = 0, crown = 0, leviesOut = 0;
+    const holdings = this.holdings.map(h => {
+      const lord = h.lordId ? this.agent(h.lordId) : null;
+      const aliveLord = lord && !lord.dead ? lord : null;
+      const owner = h.ownerClan ? this.clanMap[h.ownerClan] : null;
+      const lordClan = aliveLord ? this.clanMap[aliveLord.clan] : null;
+      let statusKey = 'sworn', statusLabel = 'Sworn';
+      if (!h.ownerClan || h.crownDomain) { statusKey = 'crown'; statusLabel = 'Crown demesne'; crown++; }
+      else if (!aliveLord) { statusKey = 'vacant'; statusLabel = 'Vacant'; }
+      else if (h.fealty === 'refusing') { statusKey = 'refusing'; statusLabel = 'Refuses dues'; refusing++; }
+      else if (h.fealty === 'rebellious') { statusKey = 'rebel'; statusLabel = 'In revolt'; rebellious++; }
+      else if (h.fealty === 'independent') { statusKey = 'independent'; statusLabel = 'Independent'; }
+      else if (h.charter) { statusKey = 'chartered'; statusLabel = 'Chartered'; chartered++; sworn++; }
+      else { statusKey = 'sworn'; statusLabel = 'Sworn'; sworn++; }
+      const taxDue = this.holdingTaxDue(h);
+      const levyDue = this.holdingLevyDue(h);
+      const levyOut = Math.max(0, (h.levyCalledUntil || 0) - this.time);
+      if (levyOut > 0) leviesOut++;
+      const neglected = this.time - h.lastRoyalAt > HOLDING_NEGLECT_AFTER;
+      let note;
+      if (statusKey === 'crown') note = 'Held directly by the Crown — regrant it to a lord';
+      else if (statusKey === 'vacant') note = `No living lord — dues ${taxDue.toFixed(1)}, levy ${levyDue}`;
+      else if (statusKey === 'refusing') note = `Withholds dues · ${(h.taxArrears || 0).toFixed(1)} in arrears${neglected ? ' · neglected' : ''}`;
+      else if (statusKey === 'rebel') note = `Oath broken ${Math.max(0, Math.floor(this.time - (h.rebelSince || this.time)))}s ago · ${(h.taxArrears || 0).toFixed(1)} in arrears`;
+      else if (statusKey === 'independent') note = 'Sworn to no liege — pays no dues and answers no levy';
+      else note = `Dues ${taxDue.toFixed(1)} · ${h.charter ? 'by charter' : 'customary'} · sworn to ${liege}${neglected ? ' · neglected' : ''}${levyOut > 0 ? ` · levy out ${Math.ceil(levyOut)}s` : ''}`;
+      return {
+        id: h.id, name: h.name, kind: h.kind, x: h.x, z: h.z,
+        ownerId: h.ownerClan || null, ownerName: owner ? owner.name : 'Crown',
+        tint: owner ? owner.tint : '#c9a25c',
+        lordId: aliveLord ? aliveLord.id : null, lordName: aliveLord ? aliveLord.name : '',
+        lordTitle: aliveLord ? this.holdingLordTitle(h, aliveLord) : '',
+        lordClan: lordClan ? lordClan.name : '',
+        statusKey, statusLabel,
+        charter: !!h.charter, taxRate: h.taxRate || 1,
+        wealth: Math.round(h.wealth), garrison: h.garrison || 0, muster: h.muster || 0,
+        fort: h.fort || 0, levyDue,
+        loyalty: Math.round(h.loyalty), ambition: Math.round(h.ambition),
+        taxDue, taxPaid: h.lastTaxPaid || 0, taxArrears: h.taxArrears || 0,
+        levyOut, levyCalled: levyOut > 0,
+        neglected, liege, note,
+        candidates: this.regrantCandidates(h.id),
+      };
+    });
+    return {
+      kingId: this.kingId || null, kingName: king && !king.dead ? king.name : '', liege, holdings,
+      summary: { total: this.holdings.length, sworn, chartered, refusing, rebellious, crown, dues: this.crownDues, levies: this.royalLevies, leviesOut },
+    };
+  }
+
+  grantHoldingCharter(holdId) {
+    const h = this.holdingById(holdId);
+    if (!h) return { ok: false, msg: 'Holding not found' };
+    if (!h.lordId || !h.ownerClan) return { ok: false, msg: 'No lord holds this land — regrant it first' };
+    const lord = this.agent(h.lordId);
+    if (!lord || lord.dead) return { ok: false, msg: 'The seat is vacant' };
+    if (h.charter) return { ok: false, msg: 'This holding is already chartered' };
+    const was = h.fealty;
+    h.charter = true;
+    h.lastRoyalAt = this.time;
+    h.fealty = 'sworn';
+    h.refuseSince = 0; h.rebelSince = 0;
+    h.muster = 0; h.musterUntil = 0;
+    h.loyalty = clamp(h.loyalty + 18, 0, 100);
+    this.log('A Royal Charter Is Granted', `${lord.name}, ${this.holdingLordTitle(h, lord)}, receives a royal charter confirming ${h.name} and its title in exchange for dues, levies and military service to ${this.liegeName()}.${was !== 'sworn' ? ' Old grievances are set aside and the oath is renewed.' : ' The lord’s loyalty is strengthened.'}`, 'politics', true);
+    this.refreshTitles();
+    return { ok: true, msg: `Charter granted to ${lord.name} of ${h.name}` };
+  }
+
+  revokeHolding(holdId) {
+    const h = this.holdingById(holdId);
+    if (!h) return { ok: false, msg: 'Holding not found' };
+    if (!h.lordId || h.crownDomain) return { ok: false, msg: 'The Crown already holds this land' };
+    const oldLord = this.agent(h.lordId);
+    const oldName = oldLord && !oldLord.dead ? oldLord.name : 'its lord';
+    h.lordId = null;
+    h.crownDomain = true;
+    h.ownerClan = null;
+    h.charter = false;
+    h.fealty = 'crown';
+    h.loyalty = 0; h.ambition = 0;
+    h.muster = 0; h.musterUntil = 0;
+    h.levyCalledUntil = 0; h.levyReadyAt = 0;
+    h.taxRate = 1; h.taxArrears = 0;
+    h.refuseSince = 0; h.rebelSince = 0;
+    h.lastRoyalAt = this.time;
+    this.log('A Holding Is Revoked', `The Crown revokes ${h.name} from ${oldName}. The lord’s banner is lowered and the land passes to the Crown’s demesne until it is granted anew.`, 'politics', true);
+    this.refreshTitles();
+    return { ok: true, msg: `${h.name} revoked to the Crown` };
+  }
+
+  regrantHolding(holdId, lordId) {
+    const h = this.holdingById(holdId);
+    if (!h) return { ok: false, msg: 'Holding not found' };
+    const lord = this.agent(Number(lordId));
+    if (!lord || lord.dead || lord.age < 16) return { ok: false, msg: 'Choose a living lord' };
+    if (lord.clan === 'outlaw') return { ok: false, msg: 'Outlaws hold no land' };
+    if (h.lordId === lord.id) return { ok: false, msg: 'That lord already holds this land' };
+    const oldLord = h.lordId ? this.agent(h.lordId) : null;
+    const oldName = oldLord && !oldLord.dead ? oldLord.name : null;
+    h.lordId = lord.id;
+    h.ownerClan = lord.clan;
+    h.crownDomain = false;
+    h.charter = false;
+    h.fealty = 'sworn';
+    h.loyalty = 64;
+    h.ambition = this.initialHoldingAmbition(lord);
+    h.taxRate = 1;
+    h.taxArrears = 0;
+    h.refuseSince = 0; h.rebelSince = 0;
+    h.muster = 0; h.musterUntil = 0;
+    h.levyCalledUntil = 0; h.levyReadyAt = 0;
+    h.lastRoyalAt = this.time;
+    h.lordSince = this.time;
+    this.log('A Holding Is Regranted', `${lord.name} of the ${this.clanMap[lord.clan]?.name || 'clans'} is granted ${h.name}${oldName ? `, taken from ${oldName}` : ''}. ${lord.sex === 'f' ? 'She' : 'He'} swears fealty to ${this.liegeName()} for the land, its title and its people.`, 'politics', true);
+    this.refreshTitles();
+    return { ok: true, msg: `${h.name} regranted to ${lord.name}` };
+  }
+
+  setHoldingTax(holdId, rate) {
+    const h = this.holdingById(holdId);
+    if (!h) return { ok: false, msg: 'Holding not found' };
+    if (!h.lordId || !h.ownerClan) return { ok: false, msg: 'No lord rules this land' };
+    const num = Number(rate);
+    const snapped = num <= 0.75 ? 0.5 : num >= 1.4 ? 1.75 : 1;
+    if ((h.taxRate || 1) === snapped) return { ok: true, msg: 'Tax unchanged' };
+    const prev = h.taxRate || 1;
+    h.taxRate = snapped;
+    h.lastRoyalAt = this.time;
+    if (snapped > prev) {
+      h.loyalty = clamp(h.loyalty - 12, 0, 100);
+      this.log('The Tax Is Raised', `Dues are raised in ${h.name}. Its lord pays more into the Crown’s coffers and grumbles about it.`, 'politics');
+    } else if (snapped < prev) {
+      h.loyalty = clamp(h.loyalty + 8, 0, 100);
+      this.log('The Tax Is Lightened', `The Crown lightens the dues owed by ${h.name}. Its lord breathes easier — and the Crown’s coffers feel it.`, 'politics');
+    }
+    return { ok: true, msg: snapped >= 1.5 ? `Heavy tax set in ${h.name}` : snapped <= 0.75 ? `Low tax set in ${h.name}` : `Normal dues restored in ${h.name}` };
+  }
+
+  callHoldingLevy(holdId) {
+    const h = this.holdingById(holdId);
+    if (!h) return { ok: false, msg: 'Holding not found' };
+    const lord = h.lordId ? this.agent(h.lordId) : null;
+    if (!lord || lord.dead) return { ok: false, msg: 'No lord to answer the summons' };
+    if (h.crownDomain || h.fealty === 'crown') return { ok: false, msg: 'The Crown already holds this land' };
+    if (h.fealty !== 'sworn') {
+      return { ok: false, msg: h.fealty === 'refusing' ? 'The lord withholds dues and will not answer' : h.fealty === 'rebellious' ? 'The lord is in revolt and will not answer' : 'This lord answers no liege' };
+    }
+    if (this.time < (h.levyReadyAt || 0)) return { ok: false, msg: `Levy already called (${Math.ceil(h.levyReadyAt - this.time)}s)` };
+    const want = Math.max(1, Math.min(3, Math.floor((h.garrison || 2) * (h.charter ? 0.35 : 0.2))));
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    const target = king && !king.dead ? { x: king.x, z: king.z } : { x: h.x, z: h.z };
+    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order)
+      .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
+    const chosen = pool.slice(0, want).map(a => a.id);
+    if (!chosen.length) return { ok: false, msg: 'No free warriors to answer the levy' };
+    this.commandUnits(chosen, 'move', { x: target.x + (this.rand() - 0.5) * 2.4, z: target.z + (this.rand() - 0.5) * 2.4 });
+    h.levyCalledUntil = this.time + 38;
+    h.levyReadyAt = this.time + 68;
+    h.levyCount = chosen.length;
+    h.leviesRaised = (h.leviesRaised || 0) + chosen.length;
+    h.lastRoyalAt = this.time;
+    h.loyalty = clamp(h.loyalty + 2, 0, 100);
+    this.royalLevies += chosen.length;
+    this.log('The Levy Is Called', `${lord.name} answers the Crown’s summons from ${h.name}. ${chosen.length} warrior${chosen.length === 1 ? '' : 's'} take up arms and march to ${king && !king.dead ? `High King ${king.name}` : `the muster at ${h.name}`}.`, 'politics', true);
+    return { ok: true, msg: `${chosen.length} lev${chosen.length === 1 ? 'y musters' : 'ies muster'} from ${h.name}` };
+  }
+
+  // ---------------------------------------------------------------------------
   // Dynasty, heirs, regency and succession
   // ---------------------------------------------------------------------------
 
@@ -3276,6 +3805,8 @@ export class AshenSim {
         continue;
       }
       const clan = a.clan !== 'outlaw' ? this.clanMap[a.clan] : null;
+      const lordHold = this.holdings && this.holdings.length ? this.holdings.find(h => h.lordId === a.id) : null;
+      a.lordOf = lordHold ? lordHold.id : null;
       d.highKing = this.kingId === a.id;
       d.chief = !d.highKing && !!clan && clan.leaderId === a.id;
       d.crownHeir = !d.highKing && this.kingHeirId === a.id;
@@ -3289,6 +3820,7 @@ export class AshenSim {
       else if (d.regent) t = 'Regent';
       else if (d.heir) t = 'Heir';
       else if (d.claimant) t = 'Claimant';
+      else if (lordHold) t = `${a.sex === 'f' ? 'Lady' : 'Lord'} of ${lordHold.name}`;
       else if (a.clan === 'outlaw') t = 'Bandit';
       a.title = t;
     }

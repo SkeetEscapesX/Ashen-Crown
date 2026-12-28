@@ -48,6 +48,7 @@ function start() {
     treeFocusId: null, treeData: null, treeView: null, treeRects: [], treeWorld: { w: 0, h: 0 }, treeAgentId: null,
     treePointers: new Map(), treeGestureMoved: false, treePinchStart: 0, treePinchZoom: 1, treePinchMid: null,
     selection: [], commandMode: null, groups: Array(10).fill(null), bindMode: false, boxSelect: false,
+    overlay: true,
   };
   try {
     renderer = new AshenRenderer(canvas, sim, {
@@ -96,7 +97,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
-    tradeLedger: $('tradeLedger'),
+    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
   };
@@ -630,6 +631,10 @@ function start() {
     if (d.regent) out.push('Regent');
     if (d.heir && !d.crownHeir) out.push('Heir');
     if (d.claimant) out.push('Claimant');
+    if (a.lordOf && !d.highKing && !d.chief) {
+      const h = sim.holdingById ? sim.holdingById(a.lordOf) : null;
+      if (h) out.push(`${a.sex === 'f' ? 'Lady' : 'Lord'} of ${h.name}`);
+    }
     if (a.clan === 'outlaw' && !out.length) out.push('Outlaw');
     return out;
   }
@@ -647,6 +652,10 @@ function start() {
     if (d.regent) return 'REGENT';
     if (d.heir) return 'HEIR';
     if (d.claimant) return 'CLAIMANT';
+    if (a.lordOf && !d.chief) {
+      const h = sim.holdingById ? sim.holdingById(a.lordOf) : null;
+      if (h) return (a.sex === 'f' ? 'LADY OF ' : 'LORD OF ') + h.name.toUpperCase();
+    }
     if (a.clan === 'outlaw') return 'OUTLAW';
     if (a.age < 16) return 'CHILD';
     const parts = [];
@@ -1383,6 +1392,7 @@ function start() {
     el.eraSub.textContent = sum.techs ? `${sum.techs} of ${sum.techTotal} discoveries · ${sum.structures} structures` : 'Nothing yet discovered';
     updateCrownHud();
     updateTradeLedger(sim.tradeReport());
+    updateHoldingsPanel();
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -1521,9 +1531,181 @@ function start() {
       ${history ? `<div class="trade-history">${history}</div>` : ''}`;
   }
 
+  let holdingsSig = '';
+  let holdingsCards = new Map();
+
+  function holdingCardHtml(h) {
+    const canRule = !!h.lordId && !!h.ownerId;
+    const holder = h.lordName
+      ? `${esc(h.lordName)}, ${esc(h.lordTitle)}${h.lordClan && h.lordClan !== h.ownerName ? ' · ' + esc(h.lordClan) : ''}`
+      : 'No lord sits here';
+    const candidates = h.candidates.map(c => `<option value="${c.id}">${esc(c.name)}${c.holding ? ' (' + esc(c.holding) + ')' : ''} · ${esc(c.clanName)}</option>`).join('');
+    const levyDisabled = !canRule || h.statusKey === 'refusing' || h.statusKey === 'rebel' || h.statusKey === 'independent' || h.levyCalled;
+    const levyLabel = h.levyCalled ? `Levy ${Math.ceil(h.levyOut)}s` : 'Call Levy';
+    return `<div class="holding-card st-${h.statusKey}" data-holding="${esc(h.id)}">
+      <div class="holding-head" data-act="locate" title="Focus the map on ${esc(h.name)}">
+        <i class="holding-swatch" style="--tint:${h.tint}"></i>
+        <div class="holding-title"><strong>${esc(h.name)}<span class="holding-kind">${h.kind === 'seat' ? 'Seat' : 'Town'}</span></strong><small>${holder}</small></div>
+        <span class="holding-badge">${esc(h.statusLabel)}</span>
+      </div>
+      <div class="holding-stats">
+        <span>Wealth <b class="h-wealth">${h.wealth}</b></span>
+        <span>Garrison <b class="h-garrison">${h.garrison}${h.muster ? ' +' + h.muster : ''}</b></span>
+        <span>Fort <b class="h-fort">${h.fort}</b></span>
+        <span>Levy due <b class="h-levy">${h.levyDue}</b></span>
+      </div>
+      <div class="holding-bars">
+        <span class="holding-bar"><em>Loyalty <b class="h-loyalty">${h.loyalty}</b></em><i><u class="h-loyalty-fill" style="width:${h.loyalty}%"></u></i></span>
+        <span class="holding-bar"><em>Ambition <b class="h-ambition">${h.ambition}</b></em><i><u class="h-ambition-fill" style="width:${h.ambition}%"></u></i></span>
+      </div>
+      <div class="holding-note">${esc(h.note)}</div>
+      <div class="holding-actions">
+        <button type="button" class="hold-btn" data-act="charter" ${!canRule || h.charter ? 'disabled' : ''}>${h.charter ? 'Chartered' : 'Charter'}</button>
+        <button type="button" class="hold-btn ${h.levyCalled ? 'waiting' : ''}" data-act="levy" ${levyDisabled ? 'disabled' : ''}>${levyLabel}</button>
+        <button type="button" class="hold-btn" data-act="revoke" ${!canRule ? 'disabled' : ''}>Revoke</button>
+      </div>
+      <div class="holding-actions second">
+        <div class="hold-tax" role="group" aria-label="Tax rate for ${esc(h.name)}">
+          <button type="button" data-act="tax" data-rate="0.5" class="${h.taxRate === 0.5 ? 'active' : ''}" ${!canRule ? 'disabled' : ''}>Low</button>
+          <button type="button" data-act="tax" data-rate="1" class="${h.taxRate === 1 ? 'active' : ''}" ${!canRule ? 'disabled' : ''}>Normal</button>
+          <button type="button" data-act="tax" data-rate="1.75" class="${h.taxRate >= 1.5 ? 'active' : ''}" ${!canRule ? 'disabled' : ''}>Heavy</button>
+        </div>
+        <select class="hold-select" data-act="regrant" aria-label="Regrant ${esc(h.name)}" ${h.candidates.length ? '' : 'disabled'}>
+          <option value="">Regrant…</option>${candidates}
+        </select>
+      </div>
+    </div>`;
+  }
+
+  function renderHoldingsPanel(rep) {
+    const cards = rep.holdings.map(h => holdingCardHtml(h)).join('');
+    el.holdingsPanel.innerHTML = `
+      <div class="holdings-head">
+        <div class="holdings-title"><span class="eyebrow">Holdings &amp; Fealty</span><strong id="holdingsSummary"></strong></div>
+        <button type="button" class="overlay-toggle ${state.overlay ? 'active' : ''}" data-act="overlay" aria-pressed="${state.overlay}" title="Toggle the realm overlay on the map">Overlay</button>
+      </div>
+      <div class="holdings-sub" id="holdingsSub"></div>
+      <div class="holding-list">${cards}</div>`;
+  }
+
+  function updateHoldingsPanel() {
+    if (!el.holdingsPanel) return;
+    const rep = sim.holdingReport();
+    const sig = JSON.stringify({
+      k: rep.kingId || '',
+      ids: rep.holdings.map(h => [h.id, h.ownerId, h.lordId, h.lordName, h.lordTitle, h.lordClan, h.fealty, h.charter ? 1 : 0, h.taxRate, h.statusKey, h.candidates.map(c => `${c.id}:${c.name}:${c.clanName}:${c.holding}`)]),
+      ov: state.overlay ? 1 : 0,
+    });
+    if (sig !== holdingsSig) {
+      holdingsSig = sig;
+      renderHoldingsPanel(rep);
+      holdingsCards = new Map();
+      for (const h of rep.holdings) {
+        const card = el.holdingsPanel.querySelector(`.holding-card[data-holding="${h.id}"]`);
+        if (card) holdingsCards.set(h.id, card);
+      }
+    }
+    const sum = rep.summary;
+    const sumEl = el.holdingsPanel.querySelector('#holdingsSummary');
+    if (sumEl) sumEl.textContent = `${sum.sworn} sworn · ${sum.chartered} chartered · ${sum.refusing} refusing · ${sum.rebellious} rebelling · ${sum.dues.toFixed(0)} dues`;
+    const subEl = el.holdingsPanel.querySelector('#holdingsSub');
+    if (subEl) subEl.textContent = rep.kingId
+      ? `Lords swear fealty to ${rep.liege}. Charters confirm titles in exchange for dues, levies and military service.`
+      : 'No High King is crowned — royal acts are issued in the name of the High Crown. Charters bind lords to dues, levies and service.';
+    const ov = el.holdingsPanel.querySelector('.overlay-toggle');
+    if (ov) { ov.classList.toggle('active', state.overlay); ov.setAttribute('aria-pressed', String(state.overlay)); }
+    for (const h of rep.holdings) {
+      const card = holdingsCards.get(h.id);
+      if (!card) continue;
+      const set = (sel, text) => { const node = card.querySelector(sel); if (node) node.textContent = text; };
+      set('.h-wealth', h.wealth);
+      set('.h-garrison', h.garrison + (h.muster ? ' +' + h.muster : ''));
+      set('.h-fort', h.fort);
+      set('.h-levy', h.levyDue);
+      set('.h-loyalty', h.loyalty);
+      set('.h-ambition', h.ambition);
+      const lf = card.querySelector('.h-loyalty-fill'); if (lf) lf.style.width = `${Math.max(0, Math.min(100, h.loyalty))}%`;
+      const af = card.querySelector('.h-ambition-fill'); if (af) af.style.width = `${Math.max(0, Math.min(100, h.ambition))}%`;
+      set('.holding-note', h.note);
+      const canRule = !!h.lordId && !!h.ownerId;
+      const chBtn = card.querySelector('[data-act="charter"]');
+      if (chBtn) { chBtn.disabled = !canRule || h.charter; chBtn.textContent = h.charter ? 'Chartered' : 'Charter'; }
+      const levyBtn = card.querySelector('[data-act="levy"]');
+      if (levyBtn) {
+        levyBtn.disabled = !canRule || h.statusKey === 'refusing' || h.statusKey === 'rebel' || h.statusKey === 'independent' || h.levyCalled;
+        levyBtn.textContent = h.levyCalled ? `Levy ${Math.ceil(h.levyOut)}s` : 'Call Levy';
+        levyBtn.classList.toggle('waiting', h.levyCalled);
+      }
+      const revBtn = card.querySelector('[data-act="revoke"]');
+      if (revBtn) revBtn.disabled = !canRule;
+      card.querySelectorAll('.hold-tax button').forEach(b => {
+        const r = Number(b.dataset.rate);
+        b.classList.toggle('active', (r === 1.75 && h.taxRate >= 1.5) || Math.abs(h.taxRate - r) < 0.01);
+        b.disabled = !canRule;
+      });
+      const sel = card.querySelector('select[data-act="regrant"]');
+      if (sel) sel.disabled = !h.candidates.length;
+    }
+  }
+
+  function bindHoldingsPanel() {
+    if (!el.holdingsPanel) return;
+    el.holdingsPanel.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-act]');
+      if (btn && btn.tagName !== 'SELECT') {
+        if (btn.disabled) return;
+        const act = btn.dataset.act;
+        if (act === 'overlay') {
+          state.overlay = !state.overlay;
+          renderer.setRealmOverlay(state.overlay);
+          const ov = el.holdingsPanel.querySelector('.overlay-toggle');
+          if (ov) { ov.classList.toggle('active', state.overlay); ov.setAttribute('aria-pressed', String(state.overlay)); }
+          flashHint(state.overlay ? 'Realm overlay shown' : 'Realm overlay hidden');
+          return;
+        }
+        const card = btn.closest('.holding-card');
+        if (!card) return;
+        const id = card.dataset.holding;
+        if (act === 'locate') {
+          const h = sim.holdingById(id);
+          if (h) { renderer.focusOn(h.x, h.z, Math.max(renderer.zoomGoal, 1.75)); if (isSmallScreen()) closePanels(); }
+          return;
+        }
+        let res = null;
+        if (act === 'charter') res = sim.grantHoldingCharter(id);
+        else if (act === 'revoke') res = sim.revokeHolding(id);
+        else if (act === 'levy') res = sim.callHoldingLevy(id);
+        else if (act === 'tax') res = sim.setHoldingTax(id, Number(btn.dataset.rate));
+        if (res) { flashHint(res.msg); if (res.ok) updateHoldingsPanel(); }
+        return;
+      }
+      const head = e.target.closest('.holding-head');
+      if (head) {
+        const card = head.closest('.holding-card');
+        if (!card) return;
+        const h = sim.holdingById(card.dataset.holding);
+        if (!h) return;
+        renderer.focusOn(h.x, h.z, Math.max(renderer.zoomGoal, 1.75));
+        if (isSmallScreen()) closePanels();
+      }
+    });
+    el.holdingsPanel.addEventListener('change', (e) => {
+      const sel = e.target.closest('select[data-act="regrant"]');
+      if (!sel) return;
+      const card = sel.closest('.holding-card');
+      if (!card) return;
+      const val = sel.value;
+      if (!val) return;
+      const res = sim.regrantHolding(card.dataset.holding, Number(val));
+      sel.value = '';
+      flashHint(res.msg);
+      if (res.ok) updateHoldingsPanel();
+    });
+    renderer.setRealmOverlay(state.overlay);
+  }
+
   function updateChronicle() {
-    const events = sim.events;
-    const newOnes = events.filter(e => e.id > state.lastEventId);
+    const events = sim.events;    const newOnes = events.filter(e => e.id > state.lastEventId);
     if (!newOnes.length) { if (!state.chronicleInit) state.chronicleInit = true; return; }
     state.lastEventId = events[events.length - 1].id;
     const wasInit = state.chronicleInit;
@@ -1734,6 +1916,7 @@ function start() {
 
   bindFamilyControls();
   bindRtsControls();
+  bindHoldingsPanel();
   window.addEventListener('resize', () => {
     renderer.resize();
     closePanels();
