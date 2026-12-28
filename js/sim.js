@@ -342,6 +342,32 @@ export const ROYAL_UNITS = {
 export const ROYAL_BASE_CAPS = { grain: 100, wood: 100, stone: 80, iron: 60 };
 export const ROYAL_QUEUE_MAX = 3;
 
+export const CAMPAIGN_CENTURIES = {
+  dawn: {
+    id: 'dawn', name: 'The First Dawn', year: 1, era: 'Bare Hands',
+    desc: 'Three kin-bands wake with empty hands beneath the pines. No fire burns, no chief is crowned, and every crown must be earned.',
+    techs: [], prebuild: [], treasury: 140,
+    stock: { grain: 54, wood: 66, stone: 44, iron: 18 },
+    treasuryGoal: 240, claimGoal: 2, crownRuler: false, bonus: 'Start from nothing · fewer stores · no High King',
+  },
+  hearth: {
+    id: 'hearth', name: 'The Age of Hearths', year: 35, era: 'Hearths & Furrows',
+    desc: 'The first hearths have become villages. Farmsteads, workshops, shrines and walls stand around each camp, and the clans are ready to be bound under one crown.',
+    techs: ['fire', 'tools', 'farming', 'pottery', 'masonry', 'faith', 'law', 'hunting'],
+    prebuild: ['campfire', 'workshop', 'farm', 'wall', 'shrine'], treasury: 190,
+    stock: { grain: 72, wood: 78, stone: 60, iron: 26 },
+    treasuryGoal: 320, claimGoal: 2, crownRuler: false, bonus: 'Era III start · hearths, farms, shrines and walls · larger stores',
+  },
+  iron: {
+    id: 'iron', name: 'The Iron Century', year: 92, era: 'Iron & Ash',
+    desc: 'Keeps, forges and scholars stand across the valley. You already wear the High Crown — now you must hold it against ambitious lords and rivals.',
+    techs: ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hunting', 'law', 'faith', 'smelting', 'forging', 'warband'],
+    prebuild: ['campfire', 'workshop', 'farm', 'kiln', 'forge', 'wall', 'shrine', 'keep'], treasury: 280,
+    stock: { grain: 92, wood: 92, stone: 76, iron: 46 },
+    treasuryGoal: 420, claimGoal: 2, crownRuler: true, bonus: 'Era V start · keeps and forges · begin as High King with rival claims ahead',
+  },
+};
+
 export function royalUpgradeCost(def, currentLevel) {
   const mult = 1 + 0.5 * currentLevel;
   const out = {};
@@ -368,6 +394,8 @@ export class AshenSim {
     this.totalTime = 52;
     this.year = 1;
     this.day = 1;
+    this.yearBase = 0;
+    this.campaign = null;
     this.seasonIndex = 0;
     this.season = 'Spring';
     this.hour = 8;
@@ -713,6 +741,11 @@ export class AshenSim {
     const e = { id: ++this.eventId, title, text, type, important, time: this.time, day: this.day, year: this.year, season: this.season };
     this.events.push(e);
     if (this.events.length > 160) this.events.shift();
+    if (this.campaign && this.campaign.startEventId != null && e.id > this.campaign.startEventId) {
+      if (!this.campaign.chronicle) this.campaign.chronicle = [];
+      this.campaign.chronicle.push(e);
+      if (this.campaign.chronicle.length > 400) this.campaign.chronicle.shift();
+    }
     return e;
   }
 
@@ -726,7 +759,7 @@ export class AshenSim {
   updateCalendar(dt) {
     this.totalTime += dt;
     const yearLen = SEASON_LENGTH * 4;
-    this.year = 1 + Math.floor(this.time / (DAY_LENGTH * 12));
+    this.year = 1 + (this.yearBase || 0) + Math.floor(this.time / (DAY_LENGTH * 12));
     this.day = 1 + Math.floor(this.time / DAY_LENGTH);
     const seasonPos = this.totalTime % yearLen;
     this.seasonIndex = Math.floor(seasonPos / SEASON_LENGTH) % 4;
@@ -1725,6 +1758,7 @@ export class AshenSim {
     this.updateRoyalEconomy(dt);
     this.updateHoldings(dt);
     this.updateCrises(dt);
+    this.updateCampaign(dt);
     this.updatePlague(dt);
     this.updateBones(dt);
     if (this.spikeFor && this.time - this.lastSpikeAt > 1.4) this.spikeFor = 0;
@@ -4226,6 +4260,30 @@ export class AshenSim {
     // A chief of a strong clan, with a keepsake of legitimacy (a shrine or keep), may claim kingship.
     const claimants = this.clans.filter(c => !c.hidden && c.id !== 'outlaw' && c.leaderId && c.pop > 0 && !c.crisis);
     claimants.sort((a, b) => (b.pop + b.structures * 3 + (b.kingId ? 5 : 0)) - (a.pop + a.structures * 3));
+    // In a Crown Campaign the player's chosen house is given first claim once it is strong enough.
+    if (this.campaign && !this.campaign.ended) {
+      const cc = this.clanMap[this.campaign.rulerClan];
+      if (cc && cc.leaderId && cc.pop > 0 && !cc.crisis) {
+        const l = this.agent(cc.leaderId);
+        const legit = this.structures.some(s => s.clan === cc.id && s.built && (s.type === 'shrine' || s.type === 'keep'));
+        const power = l ? l.dominance + cc.structures * 7 + cc.pop * 1.2 + l.kills * 8 : 0;
+        if (l && !l.dead && l.age >= 16 && legit && this.era >= 3 && power > 80) {
+          const firstCrown = this.first('first_king', () => this.log('A King is Crowned', `${l.name} of the ${cc.name} is hailed High King beneath the shrine stones. Other chiefs send tribute — or sharpen their knives.`, 'politics', true));
+          this.installCrown(l, 'founder', { from: null });
+          if (!firstCrown) this.log('A New High King', `${l.name} of the ${cc.name} is raised to the high crown beneath the shrine stones.`, 'politics', true);
+          for (const o of claimants) {
+            if (o.id === cc.id) continue;
+            const ol = this.agent(o.leaderId);
+            if (!ol) continue;
+            if (o.pop + o.structures * 2 < cc.pop + cc.structures * 3) {
+              o.vassalOf = cc.id; o.overlordId = cc.id; cc.vassalOf = null;
+              this.first(`vassal_${o.id}`, () => this.log('Banners Lowered', `The ${o.name} bend the knee to High King ${l.name}, promising tribute and warriors in exchange for peace.`, 'politics', true));
+            }
+          }
+          return;
+        }
+      }
+    }
     for (const c of claimants) {
       const l = this.agent(c.leaderId);
       if (!l || l.dead || l.age < 16) continue;
@@ -4494,6 +4552,452 @@ export class AshenSim {
     this.first('monolith_war', () => this.log('War for the Black Stone', 'Three banners converge on the fallen obelisk. Shrines and blood will be raised on the same ground.', 'war', true));
     this.cooldowns.monolith = 10;
     return m;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Crown Campaign: starting century & ruler, objectives, events & outcome
+  // ---------------------------------------------------------------------------
+
+  pickCampaignSpot(clan, type) {
+    const radius = STRUCTURES[type]?.radius || 2;
+    for (let ring = 0; ring < 14; ring++) {
+      const rad = 5.4 + ring * 2.1;
+      const slots = 8 + ring * 2;
+      for (let i = 0; i < slots; i++) {
+        const a = (i / slots) * Math.PI * 2 + ring * 0.41 + (clan.center[0] || 0) * 0.13;
+        const x = clan.center[0] + Math.cos(a) * rad, z = clan.center[1] + Math.sin(a) * rad;
+        if (Math.hypot(x, z) > 38) continue;
+        if (isWater(x, z) || heightAt(x, z) < 0.42) continue;
+        let ok = true;
+        for (const s of this.structures) {
+          if (Math.hypot(s.x - x, s.z - z) < radius + (STRUCTURES[s.type]?.radius || 2) + 0.35) { ok = false; break; }
+        }
+        if (!ok) continue;
+        for (const r of this.resources) {
+          if (r.kind === 'runestone' && Math.hypot(r.x - x, r.z - z) < radius + 1.5) { ok = false; break; }
+          if ((r.kind === 'tree' || r.kind === 'stone' || r.kind === 'iron' || r.kind === 'clay') && Math.hypot(r.x - x, r.z - z) < radius * 0.55) { ok = false; break; }
+        }
+        if (!ok) continue;
+        if (this.monoliths.some(m => Math.hypot(m.x - x, m.z - z) < radius + 2.5)) continue;
+        return { x, z };
+      }
+    }
+    return { x: clan.center[0] + 3, z: clan.center[1] + 3 };
+  }
+
+  addCampaignStructure(clan, type) {
+    const meta = STRUCTURES[type];
+    if (!meta) return null;
+    const spot = this.pickCampaignSpot(clan, type);
+    const s = {
+      id: this.structureId++, type, clan: clan.id, x: spot.x, z: spot.z, y: groundHeight(spot.x, spot.z),
+      needs: {}, have: {}, built: true, progress: 1, version: 1, createdAt: this.time, workers: new Set(), near: null,
+    };
+    if (type === 'shrine') {
+      const targets = this.monoliths.length ? [...this.monoliths, ...this.runestones] : this.runestones;
+      let best = null, bd = 20 * 20;
+      for (const t of targets) { const d = (t.x - s.x) ** 2 + (t.z - s.z) ** 2; if (d < bd) { bd = d; best = t; } }
+      s.near = best;
+    }
+    this.structures.push(s);
+    return s;
+  }
+
+  startCampaign(opts = {}) {
+    const century = CAMPAIGN_CENTURIES[opts.century] || CAMPAIGN_CENTURIES.dawn;
+    let ruler = null;
+    const rid = Number(opts.rulerId);
+    if (Number.isFinite(rid) && rid > 0) {
+      const cand = this.agent(rid);
+      if (cand && !cand.dead && cand.age >= 16 && cand.clan !== 'outlaw' && this.clanMap[cand.clan]) ruler = cand;
+    }
+    if (!ruler && opts.rulerClan && this.clanMap[opts.rulerClan]) {
+      const cw = this.clanMap[opts.rulerClan];
+      const l = cw.leaderId ? this.agent(cw.leaderId) : null;
+      if (l && !l.dead) ruler = l;
+    }
+    if (!ruler) {
+      for (const cl of this.clans) {
+        if (cl.id === 'outlaw' || cl.hidden) continue;
+        const l = cl.leaderId ? this.agent(cl.leaderId) : null;
+        if (l && !l.dead) { ruler = l; break; }
+      }
+    }
+    if (!ruler) return null;
+
+    const campaign = {
+      active: true, ended: false, outcome: null, endReason: '',
+      century: century.id, centuryName: century.name, startYear: century.year,
+      rulerId: ruler.id, rulerClan: ruler.clan, rulerName: ruler.name,
+      startedAt: this.time, startEventId: null,
+      everCrowned: !!century.crownRuler,
+      treasuryGoal: century.treasuryGoal, claimGoal: century.claimGoal,
+      rivalClaimsSurvived: 0, claimsSpawned: 0, claims: [], claimSeq: 0, eventSeq: 0,
+      nextEventAt: this.time + 26 + this.rand() * 12, nextClaimAt: this.time + 18 + this.rand() * 8,
+      events: [], chronicle: [], lastEvent: null,
+      endedAt: 0,
+    };
+    this.campaign = campaign;
+
+    this.yearBase = century.year - 1;
+    this.knows = new Set(century.techs);
+    this.knowledge.clear();
+    this.eraInfo();
+    this.treasury = century.treasury;
+    this.stock = { ...century.stock };
+    this.royalBuildQueue = [];
+    this.royalTrainQueue = [];
+    this.computeRoyalCaps();
+    for (const type of century.prebuild || []) {
+      for (const cl of this.clans) {
+        if (cl.id === 'outlaw' || cl.hidden) continue;
+        if (!this.hasStructure(cl.id, type, true)) this.addCampaignStructure(cl, type);
+      }
+    }
+    for (const c of this.clans) {
+      let pop = 0, food = 0, structs = 0;
+      for (const a of this.agents) if (!a.dead && a.clan === c.id) { pop++; food += a.inv.food; }
+      for (const s of this.structures) if (s.clan === c.id && s.built) structs++;
+      c.pop = pop; c.food = Math.round(food); c.structures = structs;
+    }
+    const rulerClan = this.clanMap[ruler.clan];
+    if (rulerClan && rulerClan.leaderId !== ruler.id) this.installChief(rulerClan, ruler, 'founder', { silent: true });
+    if (century.crownRuler) {
+      const k = this.kingId ? this.agent(this.kingId) : null;
+      if (!k || k.dead) this.installCrown(ruler, 'founder', { from: null, silent: true });
+    }
+    this.updateCalendar(0);
+    this.refreshTitles();
+
+    if (Array.isArray(opts.legacy) && opts.legacy.length) {
+      const last = opts.legacy.slice(0, 3).map(r => `${r.rulerName || 'A nameless ruler'} of ${r.clanName || 'the valley'} (${r.outcome || 'past reign'}, ${r.centuryName || 'older days'})`).join('; ');
+      this.log('The Valley Remembers', `Older chronicles survive from past reigns: ${last}.`, 'world');
+    }
+    campaign.startEventId = this.eventId;
+    const startTitle = 'A Reign Begins';
+    const startText = `${ruler.name} of the ${rulerClan ? rulerClan.name : 'valley'} begins the chronicle of this reign in ${century.name}, Year ${this.year}. ${century.crownRuler ? 'The High Crown already rests upon their brow — may they keep it.' : 'The High Crown awaits whoever can claim and hold it.'}`;
+    this.log(startTitle, startText, 'politics', true);
+    campaign.lastEvent = { title: startTitle, text: startText, time: this.time, type: 'politics' };
+    campaign.events.unshift(campaign.lastEvent);
+    return campaign;
+  }
+
+  campaignHoldsCrown() {
+    const c = this.campaign;
+    if (!c) return false;
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    return !!(king && !king.dead && king.clan === c.rulerClan);
+  }
+
+  campaignHouseAlive() {
+    const c = this.campaign;
+    if (!c) return false;
+    const clan = this.clanMap[c.rulerClan];
+    if (!clan || clan.pop <= 0) return false;
+    const head = clan.leaderId ? this.agent(clan.leaderId) : null;
+    return !!(head && !head.dead);
+  }
+
+  campaignHasRealm() {
+    const c = this.campaign;
+    if (!c) return false;
+    if (!this.campaignHouseAlive()) return false;
+    return this.campaignHoldsCrown() || this.holdings.some(h => h.ownerClan === c.rulerClan);
+  }
+
+  campaignLog(title, text, type = 'politics', important = false) {
+    const e = this.log(title, text, type, important);
+    const c = this.campaign;
+    if (c) {
+      const ev = { title, text, time: this.time, type };
+      c.lastEvent = ev;
+      c.events.unshift(ev);
+      if (c.events.length > 6) c.events.length = 6;
+    }
+    return e;
+  }
+
+  campaignObjectiveState() {
+    const c = this.campaign;
+    if (!c) return [];
+    const holdsCrown = this.campaignHoldsCrown();
+    const owned = this.holdings.filter(h => h.ownerClan === c.rulerClan).length;
+    const united = holdsCrown
+      ? this.holdings.filter(h => h.ownerClan === c.rulerClan || (h.charter && h.fealty === 'sworn' && h.lordId)).length
+      : owned;
+    const treasury = Math.floor(this.treasury || 0);
+    const claims = Math.min(c.claimGoal, c.rivalClaimsSurvived || 0);
+    const totalHoldings = this.holdings.length || 1;
+    return [
+      {
+        id: 'crown', label: 'Hold the High Crown',
+        desc: holdsCrown ? 'Your house wears the High Crown.' : 'Grow strong, build a shrine or keep, and be acclaimed High King.',
+        progress: holdsCrown ? 1 : 0, target: 1, done: holdsCrown,
+        value: holdsCrown ? 'Crowned' : (this.kingId ? 'Another house rules' : 'Crown vacant'),
+      },
+      {
+        id: 'holdings', label: 'Unite the Holdings',
+        desc: 'Own every holding, or as High King bind them by charter and sworn oath.',
+        progress: Math.min(totalHoldings, united), target: totalHoldings,
+        done: totalHoldings > 0 && united >= totalHoldings, value: `${Math.min(totalHoldings, united)}/${totalHoldings}`,
+      },
+      {
+        id: 'treasury', label: 'Fill the Treasury',
+        desc: `Grow the royal treasury to ${c.treasuryGoal} coin.`,
+        progress: Math.min(c.treasuryGoal, treasury), target: c.treasuryGoal,
+        done: treasury >= c.treasuryGoal, value: `${Math.min(treasury, c.treasuryGoal)}/${c.treasuryGoal}`,
+      },
+      {
+        id: 'claims', label: 'Survive Rival Claims',
+        desc: `Outlast ${c.claimGoal} rival claims against your house.`,
+        progress: claims, target: c.claimGoal, done: claims >= c.claimGoal, value: `${claims}/${c.claimGoal}`,
+      },
+    ];
+  }
+
+  campaignEnd(outcome, reason) {
+    const c = this.campaign;
+    if (!c || c.ended) return;
+    c.ended = true; c.active = false; c.outcome = outcome; c.endReason = reason; c.endedAt = this.time;
+    const title = outcome === 'victory' ? 'Victory: A Crown Secured' : 'Defeat: A House Falls';
+    const text = reason + (outcome === 'victory' ? ' The chronicle of this reign is sealed in gold.' : ' The chronicle records the fall of this reign.');
+    this.log(title, text, outcome === 'victory' ? 'politics' : 'crisis', true);
+    const ev = { title, text, time: this.time, type: outcome === 'victory' ? 'politics' : 'crisis' };
+    c.lastEvent = ev;
+    c.events.unshift(ev);
+    if (c.events.length > 6) c.events.length = 6;
+  }
+
+  campaignCheckEnd() {
+    const c = this.campaign;
+    if (!c || !c.active || c.ended) return;
+    const objs = this.campaignObjectiveState();
+    if (objs.length && objs.every(o => o.done)) {
+      this.campaignEnd('victory', `The house of ${c.rulerName} has held the High Crown, united the holdings, filled the treasury and outlasted every rival claim.`);
+      return;
+    }
+    const clan = this.clanMap[c.rulerClan];
+    const head = clan && clan.leaderId ? this.agent(clan.leaderId) : null;
+    if (!clan || clan.pop <= 0 || !head || head.dead) {
+      this.campaignEnd('defeat', `The house of ${c.rulerName} has no living chief left to rule. Its banner falls in the valley.`);
+      return;
+    }
+    const holdsCrown = this.campaignHoldsCrown();
+    const ownsAny = this.holdings.some(h => h.ownerClan === c.rulerClan);
+    if (!holdsCrown && !ownsAny) {
+      this.campaignEnd('defeat', `The house of ${c.rulerName} holds neither land nor crown. Its banner has been torn down.`);
+      return;
+    }
+    if (c.everCrowned && this.kingId) {
+      const king = this.agent(this.kingId);
+      if (king && !king.dead && king.clan !== c.rulerClan) {
+        this.campaignEnd('defeat', `The High Crown has passed from the house of ${c.rulerName} to ${king.name} of the ${this.clanMap[king.clan]?.name || 'rival clans'}.`);
+      }
+    }
+  }
+
+  campaignSpawnRivalClaim() {
+    const c = this.campaign;
+    if (!c || c.ended || c.claims.length) return null;
+    const candidates = [];
+    for (const h of this.holdings) {
+      if (!h.lordId || !h.ownerClan || h.ownerClan === c.rulerClan) continue;
+      const lord = this.agent(h.lordId);
+      if (!lord || lord.dead || h.fealty === 'rebellious' || h.fealty === 'independent') continue;
+      candidates.push({ h, lord });
+    }
+    let claim = null;
+    if (candidates.length) {
+      candidates.sort((a, b) => ((b.h.ambition || 0) - (a.h.ambition || 0)) || ((a.h.loyalty || 50) - (b.h.loyalty || 50)));
+      const pick = candidates[Math.min(candidates.length - 1, Math.floor(this.rand() * Math.min(3, candidates.length)))];
+      const h = pick.h, lord = pick.lord;
+      let demand, demandLabel, amount = 0, description;
+      if (!h.charter) {
+        demand = 'charter'; demandLabel = 'a royal charter';
+        description = `${lord.name}, ${this.holdingLordTitle(h, lord)}, demands a royal charter confirming ${h.name} and its title. Their oath hangs on the answer.`;
+      } else if ((h.taxRate || 1) > 0.6) {
+        demand = 'tax'; demandLabel = 'lighter dues';
+        description = `${lord.name} of ${h.name} demands that the Crown lighten the heavy dues on ${h.name}. Their oath hangs on the answer.`;
+      } else {
+        demand = 'coin'; amount = 22 + Math.floor(this.rand() * 18); demandLabel = `a tribute of ${amount} coin`;
+        description = `${lord.name} of ${h.name} demands a tribute of ${amount} coin for continued loyalty. Their oath hangs on the answer.`;
+      }
+      claim = {
+        id: ++c.claimSeq, holdingId: h.id, lordId: lord.id, lordName: lord.name, holdingName: h.name,
+        demand, demandLabel, amount, description, createdAt: this.time, deadline: this.time + 42, isChief: false,
+      };
+      h.ambition = clamp((h.ambition || 0) + 6, 0, 100);
+    } else {
+      let rival = null;
+      for (const cl of this.clans) {
+        if (cl.id === 'outlaw' || cl.hidden || cl.id === c.rulerClan) continue;
+        const l = cl.leaderId ? this.agent(cl.leaderId) : null;
+        if (l && !l.dead) { rival = { clan: cl, lord: l }; break; }
+      }
+      if (!rival) return null;
+      const amount = 24 + Math.floor(this.rand() * 18);
+      claim = {
+        id: ++c.claimSeq, holdingId: null, lordId: rival.lord.id, lordName: rival.lord.name, holdingName: rival.clan.name,
+        demand: 'coin', demandLabel: `a tribute of ${amount} coin`,
+        description: `${rival.lord.name}, chief of the ${rival.clan.name}, disputes your house’s pre-eminence and demands a tribute of ${amount} coin.`,
+        createdAt: this.time, deadline: this.time + 42, isChief: true,
+      };
+    }
+    c.claims.push(claim);
+    c.claimsSpawned++;
+    this.campaignLog('A Rival Claim Is Pressed', claim.description, 'crisis', true);
+    return claim;
+  }
+
+  campaignSettleClaim(claim, resolution) {
+    const c = this.campaign;
+    if (!c) return;
+    const idx = c.claims.indexOf(claim);
+    if (idx < 0) return;
+    c.claims.splice(idx, 1);
+    const h = claim.holdingId ? this.holdingById(claim.holdingId) : null;
+    const defied = resolution !== 'settled';
+    if (h) {
+      if (defied) {
+        h.loyalty = clamp((h.loyalty || 0) - 16, 0, 100);
+        h.ambition = clamp((h.ambition || 0) + 5, 0, 100);
+        if (h.fealty === 'sworn') this.setHoldingFealty(h, 'refusing');
+      } else {
+        h.loyalty = clamp((h.loyalty || 0) + 8, 0, 100);
+        h.ambition = clamp((h.ambition || 0) - 4, 0, 100);
+      }
+    }
+    if (this.campaignHasRealm()) c.rivalClaimsSurvived = (c.rivalClaimsSurvived || 0) + 1;
+    const title = resolution === 'settled' ? 'A Rival Claim Is Settled' : resolution === 'expired' ? 'A Rival Claim Expires' : 'A Rival Claim Is Defied';
+    let text;
+    if (resolution === 'settled') text = `${claim.lordName} is answered. The claim over ${claim.holdingName} is laid to rest, and the Crown’s authority is upheld.`;
+    else if (resolution === 'expired') text = `${claim.lordName} receives no answer to the claim over ${claim.holdingName}. The lord withholds dues and nurses the grievance — but your house still rules.`;
+    else text = `${claim.lordName}’s claim over ${claim.holdingName} is refused. The lord’s oath curdles toward refusal, but the Crown does not yield.`;
+    this.campaignLog(title, text, defied ? 'crisis' : 'politics', true);
+  }
+
+  resolveCampaignClaim(claimId, action) {
+    const c = this.campaign;
+    if (!c || c.ended) return { ok: false, msg: 'No campaign is active' };
+    const claim = c.claims.find(cl => cl.id === Number(claimId));
+    if (!claim) return { ok: false, msg: 'That claim is no longer active' };
+    if (action === 'defy') {
+      this.campaignSettleClaim(claim, 'defied');
+      return { ok: true, msg: 'The rival claim is defied' };
+    }
+    if (action !== 'grant') return { ok: false, msg: 'Unknown answer' };
+    const h = claim.holdingId ? this.holdingById(claim.holdingId) : null;
+    if (claim.demand === 'charter') {
+      if (!h || !h.lordId) return { ok: false, msg: 'The holding has no lord to receive a charter' };
+      if (!h.charter) { const res = this.grantHoldingCharter(h.id); if (!res.ok) return res; }
+    } else if (claim.demand === 'tax') {
+      if (!h || !h.lordId) return { ok: false, msg: 'The holding has no lord' };
+      if ((h.taxRate || 1) > 0.6) { const res = this.setHoldingTax(h.id, 0.5); if (!res.ok) return res; }
+    } else if (claim.demand === 'coin') {
+      if ((this.treasury || 0) < claim.amount) return { ok: false, msg: `Not enough coin — ${claim.amount} needed` };
+      this.treasury -= claim.amount;
+      if (h) h.loyalty = clamp((h.loyalty || 0) + 8, 0, 100);
+    }
+    this.campaignSettleClaim(claim, 'settled');
+    return { ok: true, msg: 'The rival claim is settled' };
+  }
+
+  campaignDynamicEvent() {
+    const c = this.campaign;
+    if (!c || c.ended) return;
+    const pool = ['harvest', 'prospect', 'toll', 'frost', 'ambition'];
+    let pick = pool[Math.floor(this.rand() * pool.length)];
+    if (pick === 'frost' && (this.stock.grain || 0) < 15) pick = 'harvest';
+    c.eventSeq++;
+    if (pick === 'harvest') {
+      const add = this.addRoyalStock('grain', 7 + this.rand() * 4);
+      this.campaignLog('A Bountiful Harvest', `Heavy sheaves fill the royal granaries. ${Math.round(add)} grain passes into the Crown’s store.`, 'world');
+      return;
+    }
+    if (pick === 'prospect') {
+      const w = this.addRoyalStock('wood', 5), st = this.addRoyalStock('stone', 4);
+      this.campaignLog('The Valley Prospers', `Carpenters and quarrymen bring timber (${Math.round(w)}) and stone (${Math.round(st)}) to the Crown’s yards.`, 'build');
+      return;
+    }
+    if (pick === 'toll') {
+      const coin = 7 + this.rand() * 7;
+      this.addTreasury(coin, 'toll');
+      this.campaignLog('Tolls Fill the Coffers', `Merchants and pack-mules crowd the valley roads. ${Math.round(coin)} coin in tolls reaches the treasury.`, 'trade');
+      return;
+    }
+    if (pick === 'frost') {
+      const lost = Math.min(this.stock.grain || 0, 5 + this.rand() * 4);
+      this.stock.grain = Math.max(0, (this.stock.grain || 0) - lost);
+      this.campaignLog('A Bitter Frost', `A hard frost bites the stores before dawn. ${Math.round(lost)} grain is lost to damp and cold.`, 'weather');
+      return;
+    }
+    if (pick === 'ambition') {
+      const holdings = this.holdings.filter(h => h.lordId && h.ownerClan && h.ownerClan !== c.rulerClan);
+      if (holdings.length) {
+        const h = holdings[Math.floor(this.rand() * holdings.length)];
+        const lord = this.agent(h.lordId);
+        if (lord) {
+          h.ambition = clamp((h.ambition || 0) + 8, 0, 100);
+          h.loyalty = clamp((h.loyalty || 0) - 4, 0, 100);
+          this.campaignLog('A Rival Lord’s Ambition', `${lord.name} of ${h.name} watches the High Seat with growing ambition. Whispers gather in the hall.`, 'politics');
+          return;
+        }
+      }
+      const add = this.addRoyalStock('grain', 6);
+      this.campaignLog('A Bountiful Harvest', `Heavy sheaves fill the royal granaries. ${Math.round(add)} grain passes into the Crown’s store.`, 'world');
+    }
+  }
+
+  updateCampaign(dt) {
+    const c = this.campaign;
+    if (!c || c.ended) return;
+    for (const claim of [...c.claims]) {
+      if (claim.status !== 'open') continue;
+      const h = claim.holdingId ? this.holdingById(claim.holdingId) : null;
+      const satisfied = h && ((claim.demand === 'charter' && h.charter) || (claim.demand === 'tax' && (h.taxRate || 1) <= 0.6));
+      if (satisfied) { this.campaignSettleClaim(claim, 'settled'); continue; }
+      if (this.time >= claim.deadline) this.campaignSettleClaim(claim, 'expired');
+    }
+    if (c.ended) return;
+    if (this.campaignHoldsCrown()) c.everCrowned = true;
+    if (this.time >= (c.nextEventAt || 0)) {
+      c.nextEventAt = this.time + 38 + this.rand() * 20;
+      this.campaignDynamicEvent();
+    }
+    if (c.ended) return;
+    if (this.time >= (c.nextClaimAt || 0)) {
+      c.nextClaimAt = this.time + 54 + this.rand() * 24;
+      if (!c.claims.length) this.campaignSpawnRivalClaim();
+    }
+    this.campaignCheckEnd();
+  }
+
+  campaignStatus() {
+    const c = this.campaign;
+    if (!c) return { active: false, ended: false, objectives: [], claims: [], events: [] };
+    const clan = this.clanMap[c.rulerClan];
+    const head = clan && clan.leaderId ? this.agent(clan.leaderId) : null;
+    const headAlive = head && !head.dead ? head : null;
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    const objectives = this.campaignObjectiveState();
+    const claims = c.claims.map(claim => ({
+      id: claim.id, lordName: claim.lordName, holdingName: claim.holdingName,
+      demand: claim.demand, demandLabel: claim.demandLabel, amount: claim.amount,
+      description: claim.description, remaining: Math.max(0, claim.deadline - this.time),
+    }));
+    return {
+      active: !!c.active && !c.ended, ended: !!c.ended, outcome: c.outcome, endReason: c.endReason || '',
+      century: c.century, centuryName: c.centuryName, startYear: c.startYear, yearNow: this.year, dayNow: this.day,
+      rulerName: c.rulerName, rulerClan: c.rulerClan, rulerClanName: clan ? clan.name : '', rulerClanTint: clan ? clan.tint : '#c9a25c',
+      headName: headAlive ? headAlive.name : '', currentRulerName: headAlive ? headAlive.name : c.rulerName,
+      headTitle: headAlive ? (headAlive.title || 'Chief') : '',
+      kingName: king && !king.dead ? king.name : '',
+      kingClanName: king && !king.dead && this.clanMap[king.clan] ? this.clanMap[king.clan].name : '',
+      objectives, claims, lastEvent: c.lastEvent || null, events: (c.events || []).slice(0, 4),
+      rivalClaimsSurvived: c.rivalClaimsSurvived || 0, claimGoal: c.claimGoal,
+      treasury: Math.floor(this.treasury || 0), treasuryGoal: c.treasuryGoal,
+      startedAt: c.startedAt, chronicleCount: (c.chronicle || []).length,
+    };
   }
 
   // ---------------------------------------------------------------------------
