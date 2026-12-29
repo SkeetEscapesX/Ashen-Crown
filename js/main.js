@@ -111,7 +111,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
-    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), economyPanel: $('economyPanel'),
+    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warbandsPanel: $('warbandsPanel'), economyPanel: $('economyPanel'),
     campaignHud: $('campaignHud'), campaignModal: $('campaignModal'), campaignEnd: $('campaignEnd'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
@@ -330,6 +330,7 @@ function start() {
     if (d.regent) return 'Regent';
     if (d.heir) return 'Heir';
     if (d.claimant) return 'Claimant';
+    if (a.warbandId && a.warbandRole) return a.warbandRole === 'archer' ? 'Archer' : a.warbandRole === 'leader' ? 'Banner' : 'Shield';
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].role;
     if (a.clan === 'outlaw') return 'Outlaw';
     if (a.age < 16) return 'Child';
@@ -492,6 +493,12 @@ function start() {
       if (hit && hit.type === 'agent' && hit.agent && !hit.agent.dead) {
         if (commonSelectionClans().has(hit.agent.clan)) { flashHint('Cannot attack your own kin — tap an enemy or open ground'); return; }
         sim.commandUnits(state.selection, 'attack', { targetKind: 'agent', targetId: hit.agent.id });
+      } else if (hit && hit.type === 'structure' && hit.structure && hit.structure.built) {
+        const s = hit.structure;
+        if (s.royal || s.clan === 'crown') { flashHint('The Crown’s own works cannot be stormed'); return; }
+        const res = sim.commandUnits(state.selection, 'attack', { targetKind: 'structure', targetId: s.id });
+        if (!res.ok && res.msg) { flashHint(res.msg); return; }
+        flashHint('Warband marches on the structure');
       } else if (gp) sim.commandUnits(state.selection, 'attack', { x: gp.x, z: gp.z });
       setCommandMode(null);
       hideHint();
@@ -547,6 +554,12 @@ function start() {
     if (hit && hit.type === 'structure' && hit.structure) {
       const s = hit.structure;
       if (!s.built) { sim.commandUnits(state.selection, 'build', { targetKind: 'structure', targetId: s.id }); return; }
+      const hasWb = state.selection.some(id => { const a = sim.agent(id); return a && a.warbandId; });
+      if (hasWb && !s.royal && s.clan !== 'crown') {
+        const res = sim.commandUnits(state.selection, 'attack', { targetKind: 'structure', targetId: s.id });
+        flashHint(res.ok ? 'Warband marches on the structure' : (res.msg || 'Cannot storm that structure'));
+        return;
+      }
       sim.commandUnits(state.selection, 'move', { x: s.x, z: s.z });
       return;
     }
@@ -674,6 +687,7 @@ function start() {
       const h = sim.holdingById ? sim.holdingById(a.lordOf) : null;
       if (h) out.push(`${a.sex === 'f' ? 'Lady' : 'Lord'} of ${h.name}`);
     }
+    if (a.warbandId && a.warbandRole && !d.highKing && !d.chief) out.push(a.warbandRole === 'archer' ? 'Warband Archer' : a.warbandRole === 'leader' ? 'Warband Leader' : 'Warband Shield');
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType] && !d.highKing && !d.chief) out.push(`Crown ${ROYAL_UNITS[a.unitType].role}`);
     if (a.clan === 'outlaw' && !out.length) out.push('Outlaw');
     return out;
@@ -696,6 +710,7 @@ function start() {
       const h = sim.holdingById ? sim.holdingById(a.lordOf) : null;
       if (h) return (a.sex === 'f' ? 'LADY OF ' : 'LORD OF ') + h.name.toUpperCase();
     }
+    if (a.warbandId && a.warbandRole) return a.warbandRole === 'archer' ? 'WARBAND ARCHER' : a.warbandRole === 'leader' ? 'WARBAND LEADER' : 'WARBAND SHIELD';
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].name.toUpperCase();
     if (a.clan === 'outlaw') return 'OUTLAW';
     if (a.age < 16) return 'CHILD';
@@ -1436,6 +1451,7 @@ function start() {
     updateHoldingsPanel();
     updateEconomyPanel();
     updateCampaignHud();
+    updateWarbandsPanel();
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -2414,6 +2430,145 @@ function start() {
     openCampaignSetup('initial');
   }
 
+  // ---------------------------------------------------------------------------
+  // Warbands & sieges panel
+  // ---------------------------------------------------------------------------
+  let warbandSig = null;
+
+  function renderWarbandsPanel(rep) {
+    const active = rep.warbands.length;
+    const cards = rep.clans.map(c => {
+      const wb = c.warband;
+      if (wb) {
+        const list = c.targets.slice();
+        if (wb.targetStructureId && !list.some(t => t.id === wb.targetStructureId)) list.unshift({ id: wb.targetStructureId, label: wb.targetName || 'Current target' });
+        const opts = (wb.targetStructureId ? '' : '<option value="" selected>Choose target…</option>') +
+          list.map(t => `<option value="${t.id}" ${t.id === wb.targetStructureId ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
+        return `<div class="wb-card active" data-wb-clan="${c.id}" data-wb-id="${wb.id}">
+          <div class="wb-card-head"><i class="clan-swatch" style="--tint:${c.tint}"></i><strong>${esc(c.name)}</strong><span class="wb-state">${esc(wb.stateLabel)}</span></div>
+          <div class="wb-info">Leader <b>${esc(wb.leaderName)}</b> · <span class="wb-strength">${wb.members}</span> warriors (<span class="wb-shield">${wb.shield}</span> shield · <span class="wb-arch">${wb.archers}</span> bow) · Losses <span class="wb-cas">${wb.casualties}</span></div>
+          <div class="wb-target-line">${wb.targetName ? `Target: <b class="wb-target-name">${esc(wb.targetName)}</b>` : 'No target set'}${wb.playerControlled ? ' · <em class="wb-held">Under your command</em>' : ''}</div>
+          <div class="wb-ram" ${wb.ramProgress > 0 || wb.state === 'siege' ? '' : 'hidden'}><span>Battering ram</span><i><b style="width:${Math.round((wb.ramProgress || 0) * 100)}%"></b></i><em class="wb-ram-state">${wb.ramBuilt ? 'Ready' : 'Building'}</em></div>
+          <div class="wb-actions">
+            <select class="wb-select" data-wb-target="${wb.id}" aria-label="Target for ${esc(c.name)} warband">${opts}</select>
+            <button type="button" class="wb-btn ${wb.playerControlled ? 'active' : ''}" data-wb-control="${wb.id}">${wb.playerControlled ? 'Release' : 'Command'}</button>
+            <button type="button" class="wb-btn" data-wb-select="${wb.id}">Select</button>
+            <button type="button" class="wb-btn ghost" data-wb-disband="${wb.id}">Disband</button>
+          </div>
+        </div>`;
+      }
+      const opts = c.targets.length ? c.targets.map(t => `<option value="${t.id}">${esc(t.label)}</option>`).join('') : '<option value="">No rival works</option>';
+      return `<div class="wb-card" data-wb-clan="${c.id}">
+        <div class="wb-card-head"><i class="clan-swatch" style="--tint:${c.tint}"></i><strong>${esc(c.name)}</strong><span class="wb-state muted">No host</span></div>
+        <div class="wb-info">Chief <b>${esc(c.leaderName)}</b> · <span class="wb-pop">${c.pop}</span> folk · <span class="wb-ready">${c.cooldown > 0 ? `veterans resting ${Math.ceil(c.cooldown)}s` : (c.canMuster ? 'ready to march' : 'too few to muster')}</span></div>
+        <div class="wb-actions">
+          <select class="wb-select" data-wb-new-target="${c.id}" aria-label="Target for a new ${esc(c.name)} warband" ${c.targets.length ? '' : 'disabled'}>${opts}</select>
+          <button type="button" class="wb-btn primary" data-wb-muster="${c.id}" ${c.canMuster ? '' : 'disabled'}>Muster</button>
+        </div>
+      </div>`;
+    }).join('');
+    el.warbandsPanel.innerHTML = `
+      <div class="wb-head"><span class="eyebrow">Warbands &amp; Sieges</span><span class="wb-count">${active ? `${active} host${active > 1 ? 's' : ''} in the field` : 'No hosts in the field'}</span></div>
+      <div class="wb-list">${cards}</div>`;
+  }
+
+  function updateWarbandsPanel(force = false) {
+    if (!el.warbandsPanel) return;
+    const rep = sim.warbandReport();
+    const sig = JSON.stringify(rep.clans.map(c => [
+      c.id, c.canMuster,
+      c.warband ? [c.warband.id, c.warband.state, c.warband.targetStructureId, c.warband.playerControlled, c.warband.defending, c.warband.leaderName] : null,
+      c.targets.map(t => `${t.id}:${t.label}`),
+    ]));
+    if (force || sig !== warbandSig) {
+      warbandSig = sig;
+      renderWarbandsPanel(rep);
+    }
+    for (const c of rep.clans) {
+      const card = el.warbandsPanel.querySelector(`.wb-card[data-wb-clan="${c.id}"]`);
+      if (!card) continue;
+      const wb = c.warband;
+      if (!wb) {
+        const popEl = card.querySelector('.wb-pop'); if (popEl) popEl.textContent = c.pop;
+        const ready = card.querySelector('.wb-ready');
+        if (ready) ready.textContent = c.cooldown > 0 ? `veterans resting ${Math.ceil(c.cooldown)}s` : (c.canMuster ? 'ready to march' : 'too few to muster');
+        const btn = card.querySelector('[data-wb-muster]'); if (btn) btn.disabled = !c.canMuster;
+        continue;
+      }
+      const set = (sel, text) => { const n = card.querySelector(sel); if (n) n.textContent = text; };
+      set('.wb-state', wb.stateLabel);
+      set('.wb-strength', wb.members); set('.wb-shield', wb.shield); set('.wb-arch', wb.archers); set('.wb-cas', wb.casualties);
+      const tn = card.querySelector('.wb-target-name'); if (tn && wb.targetName) tn.textContent = wb.targetName;
+      const ram = card.querySelector('.wb-ram');
+      if (ram) {
+        const show = wb.ramProgress > 0 || wb.state === 'siege';
+        ram.hidden = !show;
+        if (show) {
+          const f = ram.querySelector('b'); if (f) f.style.width = Math.round((wb.ramProgress || 0) * 100) + '%';
+          const em = ram.querySelector('.wb-ram-state'); if (em) em.textContent = wb.ramAttacking ? 'At the gate' : wb.ramBuilt ? 'Ready' : 'Building';
+        }
+      }
+      const btn = card.querySelector('[data-wb-control]');
+      if (btn) { btn.classList.toggle('active', wb.playerControlled); btn.textContent = wb.playerControlled ? 'Release' : 'Command'; }
+    }
+  }
+
+  function bindWarbandsPanel() {
+    if (!el.warbandsPanel) return;
+    el.warbandsPanel.addEventListener('click', (e) => {
+      const m = e.target.closest('[data-wb-muster]');
+      if (m) {
+        if (m.disabled) return;
+        const card = m.closest('.wb-card');
+        const sel = card ? card.querySelector('[data-wb-new-target]') : null;
+        const targetId = sel && sel.value ? Number(sel.value) : null;
+        const res = sim.musterWarband(m.dataset.wbMuster, targetId);
+        flashHint(res.msg || '');
+        updateWarbandsPanel(true);
+        return;
+      }
+      const ctr = e.target.closest('[data-wb-control]');
+      if (ctr) {
+        const id = Number(ctr.dataset.wbControl);
+        const wb = sim.getWarband(id);
+        if (!wb) return;
+        const res = sim.setWarbandControl(id, !wb.playerControlled);
+        flashHint(res.msg || '');
+        updateWarbandsPanel(true);
+        return;
+      }
+      const sl = e.target.closest('[data-wb-select]');
+      if (sl) {
+        const wb = sim.getWarband(Number(sl.dataset.wbSelect));
+        if (!wb) return;
+        const ids = wb.members.filter(id => { const a = sim.agent(id); return a && !a.dead; });
+        if (!ids.length) return;
+        setSelection(ids);
+        renderer.focusOn(wb.x, wb.z, Math.max(renderer.zoomGoal, 1.55));
+        if (isSmallScreen()) closePanels();
+        flashHint(`${wb.name} selected — command them on the map`);
+        updateWarbandsPanel(true);
+        return;
+      }
+      const dis = e.target.closest('[data-wb-disband]');
+      if (dis) {
+        const res = sim.disbandWarband(Number(dis.dataset.wbDisband));
+        flashHint(res.msg || '');
+        updateWarbandsPanel(true);
+      }
+    });
+    el.warbandsPanel.addEventListener('change', (e) => {
+      const sel = e.target.closest('select[data-wb-target]');
+      if (!sel) return;
+      const stid = Number(sel.value);
+      if (!stid) return;
+      const res = sim.commandWarbandSiege(Number(sel.dataset.wbTarget), stid);
+      flashHint(res.msg || '');
+      updateWarbandsPanel(true);
+    });
+    updateWarbandsPanel(true);
+  }
+
   function updateChronicle() {
     const events = sim.events;
     const newOnes = events.filter(e => e.id > state.lastEventId);
@@ -2629,6 +2784,7 @@ function start() {
   bindRtsControls();
   bindHoldingsPanel();
   bindEconomyPanel();
+  bindWarbandsPanel();
   bindCampaignUI();
   initCampaignFlow();
   window.addEventListener('resize', () => {

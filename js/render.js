@@ -117,6 +117,8 @@ export class AshenRenderer {
     this.animalViews = new Map();
     this.structureViews = new Map();
     this.caravanViews = new Map();
+    this.warbandViews = new Map();
+    this.arrowPool = [];
     this.monolithViews = new Map();
     this.selected = null;
     this.selectionIds = new Set();
@@ -981,6 +983,147 @@ export class AshenRenderer {
       if (!seen.has(id)) { this.scene.remove(view.group); this.caravanViews.delete(id); }
     }
   }
+  // ---------------------------------------------------------------------------
+  // Warbands, banners, siege camps, battering rams & arrows
+  // ---------------------------------------------------------------------------
+
+  makeWarbandBanner(clanId) {
+    const g = new THREE.Group();
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.065, 3.5, 6), this.mats.woodDark);
+    pole.position.y = 1.75; pole.castShadow = true; g.add(pole);
+    const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), this.mats.gold);
+    finial.position.y = 3.56; g.add(finial);
+    const bannerMat = this.clanMats[clanId]?.banner || this.mats.banner;
+    const flagGeo = new THREE.PlaneGeometry(1.35, 0.82); flagGeo.translate(0.675, 0, 0);
+    const flag = new THREE.Mesh(flagGeo, bannerMat); flag.position.set(0.04, 2.85, 0); flag.castShadow = true; g.add(flag);
+    const tailGeo = new THREE.PlaneGeometry(0.6, 0.3); tailGeo.translate(0.3, 0, 0);
+    const tail = new THREE.Mesh(tailGeo, bannerMat); tail.position.set(1.32, 2.72, 0); g.add(tail);
+    return { group: g, flag, tail };
+  }
+
+  makeWarbandCamp() {
+    const g = new THREE.Group();
+    for (const [x, z, mat, s] of [[-1.3, 0.4, this.mats.hide, 0.95], [1.2, -0.3, this.mats.thatch, 0.85]]) {
+      const tent = new THREE.Mesh(new THREE.ConeGeometry(1.0, 1.5, 6), mat);
+      tent.position.set(x, 0.75, z); tent.scale.setScalar(s); tent.castShadow = true; g.add(tent);
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.58, 0.04), this.mats.woodDark);
+      door.position.set(x, 0.33, z + 0.94 * s); g.add(door);
+    }
+    const glowMat = new THREE.SpriteMaterial({ map: this.glowTex, color: 0xff9a4a, transparent: true, opacity: 0.52, depthWrite: false, blending: THREE.AdditiveBlending });
+    const glow = new THREE.Sprite(glowMat); glow.scale.set(2.6, 2.6, 1); glow.position.set(0, 0.52, 0); g.add(glow);
+    const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.25, 6), this.mats.stoneDark);
+    pot.position.set(0, 0.35, 0.4); g.add(pot);
+    return g;
+  }
+
+  makeWarbandRam() {
+    const g = new THREE.Group();
+    const addBox = (w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.castShadow = true; g.add(m); return m;
+    };
+    for (const x of [-0.62, 0.62]) {
+      addBox(0.16, 0.16, 2.9, this.mats.woodDark, x, 0.78, 0);
+      addBox(0.14, 1.35, 0.14, this.mats.woodDark, x, 1.0, 1.25);
+      addBox(0.14, 1.35, 0.14, this.mats.woodDark, x, 1.0, -1.25);
+    }
+    for (const sx of [-1, 1]) addBox(0.98, 0.08, 3.1, this.mats.hide, sx * 0.48, 1.98, 0, 0, 0, sx * -0.62);
+    const wheels = [];
+    const wheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.14, 9); wheelGeo.rotateZ(Math.PI / 2);
+    for (const [x, z] of [[-0.76, 0.9], [0.76, 0.9], [-0.76, -0.9], [0.76, -0.9]]) {
+      const w = new THREE.Mesh(wheelGeo, this.mats.woodDark); w.position.set(x, 0.36, z); w.castShadow = true; g.add(w); wheels.push(w);
+    }
+    const logGroup = new THREE.Group(); logGroup.position.set(0, 0.95, 0.25);
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.22, 2.9, 8), this.mats.log);
+    log.rotation.x = Math.PI / 2; log.castShadow = true; logGroup.add(log);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.24, 0.42, 8), this.mats.iron);
+    head.rotation.x = Math.PI / 2; head.position.z = 1.55; head.castShadow = true; logGroup.add(head);
+    const headTip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.35, 8), this.mats.metal);
+    headTip.rotation.x = Math.PI / 2; headTip.position.z = 1.95; logGroup.add(headTip);
+    for (const z of [-0.4, 0.5]) {
+      const rope = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.8, 0.035), this.mats.hay); rope.position.set(0, 1.5, z); g.add(rope);
+    }
+    g.add(logGroup);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 1.4, 5), this.mats.woodDark); pole.position.set(0, 2.2, -1.2); g.add(pole);
+    return { group: g, log: logGroup, wheels };
+  }
+
+  syncWarbands(dt) {
+    const sim = this.sim;
+    const seen = new Set();
+    for (const wb of sim.warbands || []) {
+      if (wb.state === 'disbanded') continue;
+      seen.add(wb.id);
+      let view = this.warbandViews.get(wb.id);
+      if (!view) {
+        const banner = this.makeWarbandBanner(wb.clan);
+        this.scene.add(banner.group);
+        const camp = this.makeWarbandCamp(); camp.visible = false; this.scene.add(camp);
+        view = { banner, camp, ramGroup: null, ramLog: null, ramWheels: null, ramLogBaseZ: 0.25 };
+        this.warbandViews.set(wb.id, view);
+      }
+      const gy = groundHeight(wb.x, wb.z);
+      view.banner.group.position.set(wb.x, gy, wb.z);
+      view.banner.group.rotation.y = wb.facing || 0;
+      view.banner.flag.rotation.y = Math.sin(this.clock * 2.2 + wb.id) * 0.18;
+      view.banner.tail.rotation.y = Math.sin(this.clock * 2.6 + wb.id + 1) * 0.25;
+      const showCamp = wb.state === 'siege';
+      view.camp.visible = showCamp;
+      if (showCamp) {
+        const cp = wb.siegeCamp || { x: wb.x, z: wb.z };
+        const bx = cp.x - Math.sin(wb.facing || 0) * 3.2, bz = cp.z - Math.cos(wb.facing || 0) * 3.2;
+        view.camp.position.set(bx, groundHeight(bx, bz), bz);
+        view.camp.rotation.y = wb.facing || 0;
+      }
+      const ramData = wb.ram;
+      if (ramData) {
+        if (!view.ramGroup) {
+          const rm = this.makeWarbandRam();
+          this.scene.add(rm.group);
+          view.ramGroup = rm.group; view.ramLog = rm.log; view.ramWheels = rm.wheels; view.ramLogBaseZ = rm.log.position.z;
+        }
+        const rg = view.ramGroup;
+        rg.visible = true;
+        rg.position.set(ramData.x, groundHeight(ramData.x, ramData.z), ramData.z);
+        rg.rotation.y = ramData.facing || 0;
+        const prog = Math.max(0.2, Math.min(1, ramData.progress || 0));
+        rg.scale.set(0.82 + 0.18 * prog, 0.55 + 0.45 * prog, 0.82 + 0.18 * prog);
+        if (view.ramLog) {
+          const attacking = ramData.built && ramData.attacking;
+          view.ramLog.position.z = view.ramLogBaseZ + (attacking ? Math.sin(this.clock * 7.5 + wb.id) * 0.3 : 0);
+        }
+        if (view.ramWheels) view.ramWheels.forEach((w, i) => { w.rotation.x += dt * (ramData.built ? 0.4 : 0.1) * (i % 2 ? -1 : 1); });
+      } else if (view.ramGroup) {
+        view.ramGroup.visible = false;
+      }
+    }
+    for (const [id, view] of this.warbandViews) {
+      if (seen.has(id)) continue;
+      this.scene.remove(view.banner.group, view.camp);
+      if (view.ramGroup) this.scene.remove(view.ramGroup);
+      this.warbandViews.delete(id);
+    }
+  }
+
+  syncArrows() {
+    const arrows = this.sim.arrows || [];
+    if (!this.arrowPool.length) {
+      const geo = new THREE.BoxGeometry(0.035, 0.035, 0.95);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xe0d2ae });
+      for (let i = 0; i < 40; i++) {
+        const m = new THREE.Mesh(geo, mat); m.visible = false; this.scene.add(m); this.arrowPool.push(m);
+      }
+    }
+    for (let i = 0; i < this.arrowPool.length; i++) {
+      const m = this.arrowPool[i], a = arrows[i];
+      if (!a) { m.visible = false; continue; }
+      const k = Math.min(1, a.t / a.ttl);
+      const x = a.x0 + (a.x1 - a.x0) * k;
+      const y = a.y0 + (a.y1 - a.y0) * k + Math.sin(k * Math.PI) * 0.45;
+      const z = a.z0 + (a.z1 - a.z0) * k;
+      m.visible = true; m.position.set(x, y, z); m.lookAt(a.x1, a.y1, a.z1);
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Agent visuals
@@ -1158,7 +1301,7 @@ export class AshenRenderer {
         pp.marker.visible = false;
         pp.markGlow.visible = false;
       }
-      pp.shield.visible = a.armor > 0 || a.weapon === 'sword' || (a.weapon === 'axe' && sim.knows.has('forging'));
+      pp.shield.visible = a.armor > 0 || a.weapon === 'sword' || (a.weapon === 'axe' && sim.knows.has('forging')) || a.warbandRole === 'shield' || a.warbandRole === 'leader' || !!a.shield;
       for (const k of Object.keys(pp.weapons)) {
         const w = pp.weapons[k];
         w.visible = a.weapon === k;
@@ -1896,6 +2039,8 @@ export class AshenRenderer {
     this.syncAnimals();
     this.syncCaravans();
     this.syncDecals();
+    this.syncWarbands(dt);
+    this.syncArrows();
     this.syncRealmOverlay();
     this.syncRoyalProgress();
     this.resourceUpdateTimer -= dt;

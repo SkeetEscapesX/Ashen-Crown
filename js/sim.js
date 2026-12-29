@@ -481,6 +481,12 @@ export class AshenSim {
     this.royalBuildSpeed = 1;
     this.royalTrainSpeed = 1;
 
+    this.warbands = [];
+    this.warbandSeq = 0;
+    this.warbandCooldown = {};
+    this.warbandCheckT = 0;
+    this.arrows = [];
+
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
       heirId: null, heirBasis: null, heirSince: null, regentId: null, crisis: null,
@@ -667,6 +673,7 @@ export class AshenSim {
       title: '', deadTitle: '', cult: null, outlawT: 0,
       dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
       unitType: null, royalTroop: false,
+      warbandId: null, warbandRole: null, shield: false,
       action: 'idle', target: null, targetPoint: null, targetKey: null, order: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
       pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
@@ -1357,16 +1364,69 @@ export class AshenSim {
   }
 
   commandUnits(ids, type, data = {}) {
+    const now = this.time;
+    const plainIds = [];
+    const wbSeen = new Set();
+    let wbCount = 0, wbOk = false, wbMsg = '';
+    for (const id of ids || []) {
+      const a = this.agent(id);
+      if (!a || a.dead) continue;
+      if (a.warbandId) {
+        const wb = this.getWarband(a.warbandId);
+        if (wb) {
+          if (!wbSeen.has(wb.id)) {
+            wbSeen.add(wb.id);
+            let handled = false;
+            if (type === 'move' && data.x != null && data.z != null) {
+              wb.playerControlled = true; wb.state = 'steered'; wb.steerX = data.x; wb.steerZ = data.z;
+              wb.targetStructureId = null; wb.targetClan = null; wb.targetAgentId = null; wb.ram = null; wb.siegeCamp = null;
+              handled = true;
+            } else if (type === 'stop') {
+              wb.playerControlled = true; wb.state = 'holding';
+              wb.targetStructureId = null; wb.targetClan = null; wb.targetAgentId = null;
+              wb.steerX = null; wb.steerZ = null; wb.ram = null; wb.siegeCamp = null;
+              handled = true;
+            } else if (type === 'attack') {
+              if (data.targetKind === 'structure') {
+                const res = this.commandWarbandSiege(wb.id, data.targetId);
+                if (res.ok) handled = true; else wbMsg = res.msg;
+              } else if (data.targetKind === 'agent') {
+                const ta = this.agent(data.targetId);
+                if (ta && !ta.dead) {
+                  wb.playerControlled = true; wb.targetAgentId = data.targetId;
+                  wb.targetStructureId = null; wb.targetClan = null; wb.steerX = null; wb.steerZ = null;
+                  wb.ram = null; wb.siegeCamp = null;
+                  if (wb.state !== 'muster') wb.state = 'march';
+                  if (ta.clan !== wb.clan && ta.clan !== 'outlaw') this.setFeud(wb.clan, ta.clan, true);
+                  handled = true;
+                }
+              } else if (data.x != null && data.z != null) {
+                wb.playerControlled = true; wb.state = 'steered'; wb.steerX = data.x; wb.steerZ = data.z;
+                wb.targetStructureId = null; wb.targetClan = null; wb.targetAgentId = null; wb.ram = null; wb.siegeCamp = null;
+                handled = true;
+              }
+            }
+            if (handled) { wbOk = true; wbCount += wb.members.length; }
+          }
+          continue;
+        }
+      }
+      plainIds.push(a.id);
+    }
+    if (!plainIds.length) {
+      if (wbOk) return { ok: true, count: wbCount };
+      if (wbSeen.size) return { ok: false, count: 0, msg: wbMsg || 'The warband cannot obey that order' };
+      return { ok: false, count: 0 };
+    }
     const agents = [];
     const seen = new Set();
-    for (const id of ids || []) {
+    for (const id of plainIds) {
       if (seen.has(id)) continue;
       seen.add(id);
       const a = this.agent(id);
       if (a && !a.dead) agents.push(a);
     }
     if (!agents.length) return { ok: false, count: 0 };
-    const now = this.time;
     if (type === 'stop') {
       for (const a of agents) {
         a.order = null; a.target = null; a.targetKey = null; a.targetPoint = null;
@@ -1392,6 +1452,11 @@ export class AshenSim {
       return { ok: true, count: sorted.length };
     }
     if (type === 'attack') {
+      if (data.targetKind === 'structure') {
+        const st = this.structures.find(s => s.id === data.targetId && s.built);
+        if (!st) return { ok: false, count: 0 };
+        data = { x: st.x, z: st.z };
+      }
       if (data.targetKind === 'agent' || data.targetKind === 'animal') {
         const target = data.targetKind === 'agent' ? this.agent(data.targetId) : this.animals.find(an => an.id === data.targetId);
         if (!target || target.dead || (data.targetKind === 'animal' && !target.alive)) return { ok: false, count: 0 };
@@ -1753,6 +1818,8 @@ export class AshenSim {
     this.updateResources(dt);
     this.updateAnimals(dt);
     this.updateAgents(dt);
+    this.updateWarbands(dt);
+    this.updateArrows(dt);
     this.updateClans(dt);
     this.updateTrade(dt);
     this.updateRoyalEconomy(dt);
@@ -1878,12 +1945,16 @@ export class AshenSim {
 
       // --- brain decision ---
       a.thinkTimer -= dt;
-      if (a.thinkTimer <= 0) {
-        this.chooseAction(a);
-      }
+      if (!a.warbandId) {
+        if (a.thinkTimer <= 0) {
+          this.chooseAction(a);
+        }
 
-      // --- execute current action ---
-      this.executeAction(a, dt, { winter, wet, frozen });
+        // --- execute current action ---
+        this.executeAction(a, dt, { winter, wet, frozen });
+      } else {
+        a.moving = false;
+      }
 
       // --- death checks ---
       if (a.health <= 0 && !a.dead) {
@@ -2342,7 +2413,7 @@ export class AshenSim {
     }
   }
 
-  attackAgent(a, b) {
+  attackAgent(a, b, scale = 1) {
     const w = a.weapon ? WEAPONS[a.weapon].bonus : 1;
     const base = 5.6 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
     let dmg = base * w;
@@ -2352,6 +2423,7 @@ export class AshenSim {
     if (b.action === 'rest' && b.stamina < 35) dmg *= 1.12;
     // leaders & clan feuds are more vicious
     if (this.clanOf(a)?.leaderId === a.id) dmg *= 1.08;
+    dmg *= scale;
     b.health -= dmg;
     b.fear = Math.min(100, b.fear + 22 + dmg * 0.6);
     if (b.health < 55 && b.action !== 'flee') { b.fear = Math.max(b.fear, 80); b.thinkTimer = Math.min(b.thinkTimer, 0.12); }
@@ -2416,6 +2488,7 @@ export class AshenSim {
     const isRuler = (clan && clan.leaderId === a.id) || this.kingId === a.id;
     const isRoyalKin = (clan && (clan.heirId === a.id || clan.regentId === a.id)) || this.kingHeirId === a.id || this.kingRegentId === a.id;
     if (isRuler || isRoyalKin) a.deadTitle = a.title || a.deadTitle || '';
+    if (a.warbandId) this.onWarbandMemberDeath(a);
     this.handleSuccessionOnDeath(a);
     this.first('first_death', () => this.log('The First Grave', `${a.name} of the ${this.clanMap[a.clan]?.name || 'clanless'} dies (${cause}). The clan lays stones over the body and learns to mourn.`, 'death', true));
   }
@@ -2992,7 +3065,7 @@ export class AshenSim {
       const tx = targetHold ? targetHold.x : (owner ? owner.center[0] : h.x);
       const tz = targetHold ? targetHold.z : (owner ? owner.center[1] : h.z);
       const clanId = owner ? owner.id : lord.clan;
-      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order)
+      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order && !a.warbandId)
         .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
       const squad = pool.slice(0, Math.min(2, 1 + Math.floor((h.garrison || 3) / 4) + (restless ? 1 : 0))).map(a => a.id);
       if (!squad.length) return;
@@ -3282,7 +3355,7 @@ export class AshenSim {
     const want = Math.max(1, Math.min(3, Math.floor((h.garrison || 2) * (h.charter ? 0.35 : 0.2))));
     const king = this.kingId ? this.agent(this.kingId) : null;
     const target = king && !king.dead ? { x: king.x, z: king.z } : { x: h.x, z: h.z };
-    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order)
+    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order && !a.warbandId)
       .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
     const chosen = pool.slice(0, want).map(a => a.id);
     if (!chosen.length) return { ok: false, msg: 'No free warriors to answer the levy' };
@@ -4555,6 +4628,737 @@ export class AshenSim {
   }
 
   // ---------------------------------------------------------------------------
+  // Warbands, field battles, battering rams and sieges
+  // ---------------------------------------------------------------------------
+
+  getWarband(id) {
+    if (id == null) return null;
+    return this.warbands.find(w => w.id === id && w.state !== 'disbanded') || null;
+  }
+
+  warbandCombatScore(a) {
+    return (a.weapon ? WEAPONS[a.weapon].bonus * 10 : 2) + (a.armor || 0) * 8 + a.genome.muscle * 10 + (a.dominance || 0) * 0.12 + (a.age >= 16 && a.age <= 42 ? 4 : 0);
+  }
+
+  warbandTargets(clanId) {
+    const clan = this.clanMap[clanId];
+    if (!clan) return [];
+    const out = [];
+    for (const st of this.structures) {
+      if (!st.built || st.royal || st.clan === clanId || st.clan === 'crown') continue;
+      const cl = this.clanMap[st.clan];
+      if (!cl || cl.id === 'outlaw' || cl.hidden || cl.pop <= 0) continue;
+      const meta = STRUCTURES[st.type];
+      if (!meta) continue;
+      const priority = st.type === 'keep' ? 0 : st.type === 'wall' ? 1 : st.type === 'campfire' ? 2 : st.type === 'market' ? 3 : 4;
+      out.push({
+        id: st.id, clan: st.clan, clanName: cl.name, type: st.type, name: meta.name,
+        label: `${cl.name} — ${meta.name}`, priority,
+        dist: Math.hypot(st.x - clan.center[0], st.z - clan.center[1]),
+      });
+    }
+    out.sort((a, b) => a.priority - b.priority || a.dist - b.dist);
+    return out;
+  }
+
+  pickAutoTarget(clanId, preferClanId = null) {
+    const targets = this.warbandTargets(clanId);
+    if (!targets.length) return null;
+    let pool = preferClanId ? targets.filter(t => t.clan === preferClanId) : [];
+    if (!pool.length) pool = targets;
+    pool.sort((a, b) => a.priority - b.priority || a.dist - b.dist);
+    return pool[0].id;
+  }
+
+  createWarband(clanId, opts = {}) {
+    const clan = this.clanMap[clanId];
+    if (!clan || clan.id === 'outlaw' || clan.hidden) return null;
+    if (this.warbands.some(w => w.clan === clanId && w.state !== 'disbanded')) return null;
+    const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 16 && !a.warbandId);
+    if (pool.length < 3) return null;
+    let leader = opts.leaderId ? this.agent(opts.leaderId) : null;
+    if (!leader || leader.dead || leader.clan !== clanId || leader.warbandId) {
+      const lc = clan.leaderId ? this.agent(clan.leaderId) : null;
+      leader = lc && !lc.dead && lc.clan === clanId && !lc.warbandId ? lc : null;
+    }
+    if (!leader) leader = pool.slice().sort((a, b) => this.warbandCombatScore(b) - this.warbandCombatScore(a))[0];
+    const maxSize = opts.size || Math.min(8, Math.max(4, Math.floor((clan.pop || pool.length) * 0.32)));
+    const chosen = [leader];
+    const rest = pool.filter(a => a !== leader).sort((a, b) => this.warbandCombatScore(b) - this.warbandCombatScore(a));
+    for (const a of rest) { if (chosen.length >= maxSize) break; chosen.push(a); }
+    if (chosen.length < 3) return null;
+    const archerCount = Math.max(1, Math.min(2, Math.floor(chosen.length * 0.28)));
+    const nonLeaders = chosen.filter(a => a !== leader).sort((a, b) => this.warbandCombatScore(a) - this.warbandCombatScore(b));
+    const archers = new Set(nonLeaders.slice(0, archerCount));
+    for (const a of chosen) {
+      if (archers.has(a)) {
+        a.warbandRole = 'archer';
+        a.weapon = 'bow';
+        a.shield = false;
+      } else {
+        a.warbandRole = a === leader ? 'leader' : 'shield';
+        a.shield = true;
+        if (!a.weapon || a.weapon === 'bow') a.weapon = 'spear';
+      }
+      a.warbandId = 0;
+      a.order = null; a.target = null; a.targetPoint = null; a.targetKey = null;
+      a.action = 'idle'; a.thinkTimer = 5; a.moving = false;
+    }
+    const target = opts.targetStructureId ? this.structures.find(s => s.id === opts.targetStructureId && s.built) : null;
+    const targetClan = target ? target.clan : (opts.targetClan || null);
+    let startX, startZ;
+    if (typeof opts.startX === 'number' && typeof opts.startZ === 'number') {
+      startX = clamp(opts.startX, -40, 40); startZ = clamp(opts.startZ, -40, 40);
+    } else {
+      const c = clan.center; const a = this.rand() * Math.PI * 2; const rad = 1.4 + this.rand() * 1.8;
+      startX = clamp(c[0] + Math.cos(a) * rad, -40, 40); startZ = clamp(c[1] + Math.sin(a) * rad, -40, 40);
+    }
+    const lookX = target ? target.x : (opts.steerX != null ? opts.steerX : startX + 1);
+    const lookZ = target ? target.z : (opts.steerZ != null ? opts.steerZ : startZ + 1);
+    let facing = Math.atan2(lookX - startX, lookZ - startZ);
+    if (!Number.isFinite(facing)) facing = 0;
+    const wb = {
+      id: ++this.warbandSeq, clan: clanId, name: `${clan.name} Warband`, leaderId: leader.id,
+      members: chosen.map(a => a.id), x: startX, z: startZ, y: groundHeight(startX, startZ), facing,
+      homeX: opts.homeX != null ? opts.homeX : clan.center[0], homeZ: opts.homeZ != null ? opts.homeZ : clan.center[1],
+      musterX: startX, musterZ: startZ, musterUntil: this.time + (opts.quick ? 1.6 : 4.2),
+      state: opts.defending ? 'holding' : (opts.state || 'muster'),
+      targetStructureId: target ? target.id : null, targetClan: targetClan || null,
+      targetAgentId: opts.targetAgentId || null,
+      steerX: opts.steerX != null ? opts.steerX : null, steerZ: opts.steerZ != null ? opts.steerZ : null,
+      playerControlled: !!opts.playerControlled, defending: !!opts.defending,
+      protectStructureId: opts.protectStructureId || null, defendPostX: startX, defendPostZ: startZ,
+      ram: null, siegeCamp: null, casualties: 0, created: this.time, quietT: 0,
+      started: chosen.length, sacks: 0,
+    };
+    for (const a of chosen) a.warbandId = wb.id;
+    this.warbands.push(wb);
+    if (targetClan && targetClan !== clanId && this.clanMap[targetClan] && targetClan !== 'outlaw') this.setFeud(clanId, targetClan, true);
+    if (opts.defending) {
+      if (!opts.silentLog) this.log('The Defenders Muster', `${leader.name} of the ${clan.name} calls the able-bodied to the walls. ${chosen.length} warriors form up in shield-line and bow against the approaching host.`, 'war', true);
+    } else {
+      const enemyName = targetClan && this.clanMap[targetClan] ? this.clanMap[targetClan].name : '';
+      const targetDesc = target ? `the ${enemyName} ${STRUCTURES[target.type]?.name || 'camp'}` : (opts.targetAgentId ? 'a rival host' : 'the open valley');
+      this.log('A Warband Musters', `${leader.name} of the ${clan.name} raises the clan banner. ${chosen.length} armed followers gather in shield-line and bow, bound for ${targetDesc}.`, 'war', true);
+    }
+    this.warbandCooldown[clanId] = this.time + (opts.defending ? 35 + this.rand() * 15 : 85 + this.rand() * 25);
+    return wb;
+  }
+
+  musterWarband(clanId, targetStructureId = null) {
+    const clan = this.clanMap[clanId];
+    if (!clan || clan.id === 'outlaw' || clan.hidden) return { ok: false, msg: 'No clan can raise that warband' };
+    if (this.warbands.some(w => w.clan === clanId && w.state !== 'disbanded')) return { ok: false, msg: 'That clan already has a warband in the field' };
+    if ((clan.pop || 0) < 5) return { ok: false, msg: 'Too few folk to muster a warband' };
+    let tid = Number(targetStructureId) || this.pickAutoTarget(clanId);
+    const target = tid ? this.structures.find(s => s.id === tid && s.built && !s.royal && s.clan !== clanId && s.clan !== 'crown') : null;
+    if (targetStructureId && !target) return { ok: false, msg: 'Choose a rival keep, palisade or camp' };
+    const wb = this.createWarband(clanId, {
+      targetStructureId: target ? target.id : null, targetClan: target ? target.clan : null, playerControlled: true,
+    });
+    if (!wb) return { ok: false, msg: 'The clan cannot raise a warband now' };
+    return { ok: true, msg: `${wb.name} musters under its clan banner`, warbandId: wb.id };
+  }
+
+  commandWarbandSiege(warbandId, structureId) {
+    const wb = this.getWarband(Number(warbandId));
+    if (!wb) return { ok: false, msg: 'Warband not found' };
+    const st = this.structures.find(s => s.id === Number(structureId) && s.built);
+    if (!st) return { ok: false, msg: 'Target structure not found' };
+    if (st.clan === wb.clan) return { ok: false, msg: 'That is your own holding' };
+    if (st.royal || st.clan === 'crown' || !this.clanMap[st.clan]) return { ok: false, msg: 'That ground belongs to no rival clan' };
+    wb.playerControlled = true;
+    wb.targetStructureId = st.id; wb.targetClan = st.clan; wb.targetAgentId = null;
+    wb.steerX = null; wb.steerZ = null; wb.ram = null; wb.siegeCamp = null;
+    if (wb.state !== 'muster') wb.state = 'march';
+    this.setFeud(wb.clan, st.clan, true);
+    return { ok: true, msg: `Warband marches on the ${this.clanMap[st.clan]?.name || ''} ${STRUCTURES[st.type]?.name || 'camp'}` };
+  }
+
+  setWarbandControl(warbandId, on) {
+    const wb = this.getWarband(Number(warbandId));
+    if (!wb) return { ok: false, msg: 'Warband not found' };
+    wb.playerControlled = !!on;
+    if (!wb.playerControlled) {
+      if (wb.state === 'steered' || wb.state === 'holding') {
+        const tid = this.pickAutoTarget(wb.clan);
+        if (tid) {
+          const st = this.structures.find(s => s.id === tid);
+          wb.targetStructureId = tid; wb.targetClan = st ? st.clan : null;
+          wb.steerX = null; wb.steerZ = null; wb.state = 'march';
+        } else wb.state = 'returning';
+      }
+    }
+    return { ok: true, msg: wb.playerControlled ? 'You take command of the warband' : 'The warband returns to its own counsel' };
+  }
+
+  disbandWarband(warbandId) {
+    const wb = this.getWarband(Number(warbandId));
+    if (!wb) return { ok: false, msg: 'Warband not found' };
+    if (wb.state === 'returning' || wb.state === 'retreating') return { ok: true, msg: 'The warband is already returning home' };
+    wb.playerControlled = true;
+    wb.state = 'returning';
+    wb.targetStructureId = null; wb.targetAgentId = null; wb.steerX = null; wb.steerZ = null;
+    wb.ram = null; wb.siegeCamp = null;
+    return { ok: true, msg: 'The warband is ordered home' };
+  }
+
+  onWarbandMemberDeath(a) {
+    const wb = this.getWarband(a.warbandId);
+    if (!wb) { a.warbandId = null; return; }
+    wb.casualties = (wb.casualties || 0) + 1;
+    wb.members = wb.members.filter(id => id !== a.id);
+    a.warbandId = null;
+    if (wb.leaderId === a.id) {
+      const next = wb.members.map(id => this.agent(id)).find(x => x && !x.dead);
+      wb.leaderId = next ? next.id : null;
+      if (next) { next.warbandRole = 'leader'; next.shield = true; }
+    }
+    if (wb.members.length <= Math.max(2, Math.ceil((wb.started || wb.members.length + 1) * 0.5)) && wb.state !== 'returning' && wb.state !== 'retreating' && wb.state !== 'muster') {
+      wb.state = 'retreating';
+      wb.targetStructureId = null; wb.targetAgentId = null; wb.ram = null; wb.siegeCamp = null;
+      const clan = this.clanMap[wb.clan];
+      this.log('A Warband Breaks', `${wb.name} is cut down to a handful — ${wb.casualties || 0} of its number have fallen. The survivors break off and fall back toward the ${clan ? clan.name : ''} camp.`, 'war', true);
+    }
+  }
+
+  removeWarband(wb, reason = 'returned') {
+    if (!wb || wb.state === 'disbanded') return;
+    wb.state = 'disbanded';
+    for (const id of wb.members) {
+      const a = this.agent(id);
+      if (a && !a.dead) {
+        a.warbandId = null; a.warbandRole = null; a.order = null; a.target = null; a.targetPoint = null; a.targetKey = null;
+        a.action = 'idle'; a.moving = false; a.thinkTimer = 0.05 + this.rand() * 0.15;
+      }
+    }
+    this.warbands = this.warbands.filter(w => w !== wb);
+    this.warbandCooldown[wb.clan] = Math.max(this.warbandCooldown[wb.clan] || 0, this.time + (reason === 'returned' ? 95 + this.rand() * 45 : reason === 'retreated' ? 75 + this.rand() * 30 : 95 + this.rand() * 45));
+    if (reason === 'returned') this.log('The Warband Returns', `${wb.name} comes home from the wars. ${wb.casualties || 0} of its number did not return; the rest lay down shield and bow.`, 'war', false);
+    else if (reason === 'retreated') this.log('The Survivors Come Home', `The broken remnants of the ${wb.name} straggle back to camp. ${wb.casualties || 0} fell, and the living will remember.`, 'war', false);
+    else if (reason === 'wiped') this.log('A Warband Is Destroyed', `The ${wb.name} is destroyed to the last warrior. Its banner is trampled in the mud.`, 'war', true);
+  }
+
+  warbandSlots(wb) {
+    const shield = [], archers = [];
+    for (const id of wb.members) {
+      const a = this.agent(id);
+      if (!a || a.dead) continue;
+      if (a.warbandRole === 'archer') archers.push(a); else shield.push(a);
+    }
+    const leader = wb.leaderId ? this.agent(wb.leaderId) : null;
+    if (leader && !leader.dead) {
+      const i = shield.indexOf(leader);
+      if (i >= 0) shield.splice(i, 1);
+      shield.splice(Math.floor(shield.length / 2), 0, leader);
+    }
+    const facing = wb.facing;
+    const fx = Math.sin(facing), fz = Math.cos(facing);
+    const rx = Math.cos(facing), rz = -Math.sin(facing);
+    const out = new Map();
+    const scols = shield.length <= 3 ? Math.max(1, shield.length) : Math.min(4, Math.ceil(shield.length / 2));
+    shield.forEach((a, i) => {
+      const row = Math.floor(i / scols), col = i % scols;
+      const colsInRow = Math.min(scols, shield.length - row * scols);
+      const lateral = (col - (colsInRow - 1) / 2) * 0.98;
+      const forward = 1.05 - row * 0.95;
+      const p = this.clampWorld(wb.x + rx * lateral + fx * forward, wb.z + rz * lateral + fz * forward);
+      out.set(a.id, { x: p.x, z: p.z });
+    });
+    const acols = Math.min(3, Math.max(1, Math.ceil(archers.length / 2)));
+    archers.forEach((a, i) => {
+      const row = Math.floor(i / acols), col = i % acols;
+      const colsInRow = Math.min(acols, archers.length - row * acols);
+      const lateral = (col - (colsInRow - 1) / 2) * 0.95;
+      const forward = -1.8 - row * 0.85;
+      const p = this.clampWorld(wb.x + rx * lateral + fx * forward, wb.z + rz * lateral + fz * forward);
+      out.set(a.id, { x: p.x, z: p.z });
+    });
+    return out;
+  }
+
+  updateWarbandFormation(wb, dt) {
+    const slots = this.warbandSlots(wb);
+    for (const id of wb.members) {
+      const a = this.agent(id);
+      if (!a || a.dead) continue;
+      const slot = slots.get(id);
+      if (!slot) continue;
+      const dx = slot.x - a.x, dz = slot.z - a.z, dist = Math.hypot(dx, dz);
+      if (dist > 0.22) {
+        this.moveToward(a, slot.x, slot.z, dist > 2.5 ? 1.75 : 1.25, dt);
+        a.action = 'move';
+      } else {
+        a.moving = false; a.walkSpeed = 0; a.facing = wb.facing; a.action = 'idle';
+      }
+    }
+  }
+
+  nearestWarbandFoe(a, maxDist) {
+    let best = null, bestD = maxDist * maxDist;
+    let bestSoldier = null, bestSD = maxDist * maxDist;
+    for (const o of this.agents) {
+      if (o.dead || o === a || o.age < 14 || o.clan === a.clan) continue;
+      if (!this.isHostile(a, o)) continue;
+      if (o.warbandId) {
+        const owb = this.getWarband(o.warbandId);
+        if (owb && (owb.state === 'retreating' || owb.state === 'returning')) continue;
+      }
+      const d = (o.x - a.x) ** 2 + (o.z - a.z) ** 2;
+      if (d < bestD) { bestD = d; best = o; }
+      if (o.warbandRole !== 'leader' && d < bestSD) { bestSD = d; bestSoldier = o; }
+    }
+    return bestSoldier || best;
+  }
+
+  fireWarbandArrow(a, target) {
+    const dmg = (2.6 + a.genome.muscle * 1.2) * (target.armor > 0 ? 0.72 : 1) * (target.warbandRole === 'leader' ? 0.6 : 1);
+    target.health -= dmg;
+    target.fear = Math.min(100, target.fear + 12);
+    target.scars += 1;
+    a.dominance = Math.min(100, a.dominance + 0.2);
+    this.arrows.push({
+      x0: a.x, y0: a.y + 1.45, z0: a.z, x1: target.x, y1: target.y + 1.15, z1: target.z,
+      t: 0, ttl: 0.32, clan: a.clan,
+    });
+    if (this.arrows.length > 48) this.arrows.shift();
+    if (target.health <= 0 && !target.dead) this.killAgent(target, 'slain', a);
+  }
+
+  updateWarbandCombat(wb, dt) {
+    for (const id of wb.members) {
+      const a = this.agent(id);
+      if (!a || a.dead) continue;
+      if (a.warbandRole === 'archer') {
+        if (a.attackCd <= 0) {
+          const enemy = this.nearestWarbandFoe(a, 11.5);
+          if (enemy) {
+            a.facing = Math.atan2(enemy.x - a.x, enemy.z - a.z);
+            a.action = 'attack'; a.working = 0.4;
+            a.attackCd = 1.4 + this.rand() * 0.5;
+            this.fireWarbandArrow(a, enemy);
+          }
+        }
+      } else {
+        const enemy = this.nearestWarbandFoe(a, 2.35);
+        if (enemy) {
+          a.facing = Math.atan2(enemy.x - a.x, enemy.z - a.z);
+          a.action = 'attack';
+          if (a.attackCd <= 0) {
+            a.attackCd = 1.3 + this.rand() * 0.45;
+            this.attackAgent(a, enemy, enemy.warbandRole === 'leader' ? 0.25 : 0.35);
+          }
+        }
+      }
+    }
+  }
+
+  updateArrows(dt) {
+    if (!this.arrows.length) return;
+    for (const ar of this.arrows) ar.t += dt;
+    this.arrows = this.arrows.filter(ar => ar.t < ar.ttl);
+  }
+
+  updateWarbandAnchor(wb, gx, gz, speed, dt) {
+    const dx = gx - wb.x, dz = gz - wb.z, d = Math.hypot(dx, dz);
+    if (d < 0.001) return 0;
+    const step = Math.min(d, speed * dt);
+    wb.x = clamp(wb.x + (dx / d) * step, -40, 40);
+    wb.z = clamp(wb.z + (dz / d) * step, -40, 40);
+    wb.y = groundHeight(wb.x, wb.z);
+    if (d > 0.3) wb.facing = Math.atan2(dx, dz);
+    return Math.max(0, d - step);
+  }
+
+  createDefenderWarband(defClanId, target, attackerWb) {
+    const defClan = this.clanMap[defClanId];
+    if (!defClan || defClan.id === 'outlaw' || defClan.hidden || defClan.pop < 4) return null;
+    if (this.warbands.some(w => w.clan === defClanId && w.state !== 'disbanded')) return null;
+    const sr = STRUCTURES[target.type]?.radius || 2.5;
+    let dx = attackerWb.x - target.x, dz = attackerWb.z - target.z;
+    const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
+    const sx = clamp(target.x + dx * (sr + 3.0), -40, 40), sz = clamp(target.z + dz * (sr + 3.0), -40, 40);
+    const wb = this.createWarband(defClanId, {
+      defending: true, protectStructureId: target.id, startX: sx, startZ: sz,
+      targetClan: attackerWb.clan, quick: true,
+    });
+    if (wb) wb.facing = Math.atan2(attackerWb.x - sx, attackerWb.z - sz);
+    return wb;
+  }
+
+  beginSiege(wb, target) {
+    wb.state = 'siege';
+    wb.siegeX = wb.x; wb.siegeZ = wb.z;
+    wb.siegeCamp = { x: wb.x, z: wb.z };
+    wb.quietT = 0;
+    if (!wb.ram) {
+      wb.ram = (target.type === 'keep' || target.type === 'wall')
+        ? { x: wb.x, z: wb.z, progress: 0, built: false, attacking: false, targetId: target.id, facing: wb.facing, swing: 0 }
+        : null;
+    }
+    const defClanName = this.clanMap[target.clan]?.name || 'defenders';
+    const targetName = STRUCTURES[target.type]?.name || 'camp';
+    const leader = wb.leaderId ? this.agent(wb.leaderId) : null;
+    this.log('A Siege Is Laid', `${leader && !leader.dead ? leader.name : 'The host'} of the ${this.clanMap[wb.clan]?.name || ''} closes around the ${defClanName} ${targetName}. ${wb.ram ? 'A battering ram is readied beneath wet hides and shields.' : 'Torches are readied to put the camp to the sword.'}`, 'war', true);
+    if (target.type === 'keep' || target.type === 'wall') this.createDefenderWarband(target.clan, target, wb);
+  }
+
+  structureMaxHp(st) {
+    const base = { campfire: 90, market: 150, workshop: 160, farm: 120, kiln: 140, forge: 170, wall: 220, shrine: 140, keep: 460 }[st.type] || 140;
+    if (st.royal) return Math.round(base * (1 + 0.35 * ((st.level || 1) - 1)));
+    return base;
+  }
+
+  damageStructure(st, amount, wb) {
+    if (!st || st.destroyed || !wb) return;
+    if (st.maxHp == null) { st.maxHp = this.structureMaxHp(st); st.hp = st.maxHp; }
+    st.hp = Math.max(0, st.hp - Math.max(0, amount));
+    if (st.hp <= 0) this.resolveStructureFall(st, wb);
+  }
+
+  resolveStructureFall(st, wb) {
+    if (!st || st.destroyed) return;
+    st.destroyed = true;
+    const oldClanId = st.clan;
+    const oldClan = this.clanMap[oldClanId] || null;
+    const attackerId = wb.clan;
+    const attackerClan = this.clanMap[attackerId] || null;
+    const oldClanName = oldClan ? oldClan.name : 'the defenders';
+    const attackerName = attackerClan ? attackerClan.name : 'the attackers';
+    const stName = STRUCTURES[st.type]?.name || st.type;
+    const idx = this.structures.indexOf(st);
+    if (idx >= 0) this.structures.splice(idx, 1);
+    if (st.type === 'wall') {
+      this.log('A Palisade Is Broken', `${wb.name} beats down the ${oldClanName} palisade. The stakes splinter and the way to the camp lies open.`, 'war', true);
+      if (!wb.defending) {
+        const nextId = this.pickAutoTarget(wb.clan, oldClanId) || this.pickAutoTarget(wb.clan);
+        if (nextId) {
+          const next = this.structures.find(s => s.id === nextId);
+          wb.targetStructureId = nextId; wb.targetClan = next ? next.clan : wb.targetClan;
+          wb.state = 'march'; wb.ram = null; wb.siegeCamp = null;
+        } else {
+          wb.targetStructureId = null; wb.state = 'returning'; wb.ram = null; wb.siegeCamp = null;
+        }
+      } else { wb.state = 'holding'; wb.quietT = 0; }
+      return;
+    }
+    if (st.type === 'keep') {
+      st.destroyed = false;
+      this.structures.push(st);
+      st.clan = attackerId; st.owner = attackerId;
+      st.maxHp = st.maxHp || this.structureMaxHp(st); st.hp = st.maxHp;
+      st.version = (st.version || 1) + 1; st.capturedFrom = oldClanId;
+      let transferred = null;
+      if (oldClanId && attackerClan) {
+        const hold = this.nearestHoldingTo(st.x, st.z);
+        if (hold && hold.ownerClan === oldClanId) {
+          hold.ownerClan = attackerId;
+          const newLord = attackerClan.leaderId ? this.agent(attackerClan.leaderId) : null;
+          if (newLord && newLord.clan === attackerId) {
+            hold.lordId = newLord.id;
+            hold.loyalty = this.initialHoldingLoyalty(newLord);
+            hold.ambition = this.initialHoldingAmbition(newLord);
+          }
+          hold.charter = false; hold.fealty = 'sworn'; hold.crownDomain = false;
+          hold.lastRoyalAt = this.time; hold.refuseSince = 0; hold.rebelSince = 0;
+          transferred = hold;
+        }
+      }
+      const king = this.kingId ? this.agent(this.kingId) : null;
+      const attackerIsKing = !!(king && !king.dead && king.clan === attackerId);
+      let outcome = 'plunder', lootCoin = 0;
+      if (attackerIsKing && oldClan && oldClan.id !== attackerId && oldClan.pop > 0) {
+        oldClan.vassalOf = attackerId; oldClan.overlordId = attackerId;
+        outcome = 'vassal';
+      } else {
+        lootCoin = Math.round(18 + (oldClan ? oldClan.pop * 1.4 : 8) + this.rand() * 10);
+        this.addTreasury(lootCoin, 'toll');
+        this.addRoyalStock('grain', Math.min(6, 3 + this.rand() * 3));
+        this.addRoyalStock('iron', Math.min(3, 1 + this.rand() * 1.5));
+        for (const h of this.holdings) if (h.ownerClan === oldClanId) { h.wealth = Math.max(0, h.wealth * 0.65); h.loyalty = clamp((h.loyalty || 0) - 12, 0, 100); }
+      }
+      this.setFeud(attackerId, oldClanId, false);
+      if (oldClanId) {
+        const defWb = this.warbands.find(w => w.clan === oldClanId && w !== wb && w.state !== 'disbanded' && (w.defending || w.state === 'siege' || w.state === 'battle' || w.state === 'holding'));
+        if (defWb) { defWb.state = 'retreating'; defWb.targetStructureId = null; defWb.targetAgentId = null; defWb.ram = null; defWb.siegeCamp = null; }
+        if (oldClan) {
+          const home = oldClan.center;
+          const retreatIds = this.agents.filter(a => !a.dead && a.clan === oldClanId && !a.warbandId && Math.hypot(a.x - st.x, a.z - st.z) < 11).slice(0, 8).map(a => a.id);
+          if (retreatIds.length) this.commandUnits(retreatIds, 'move', { x: home[0], z: home[1] });
+        }
+      }
+      wb.state = 'returning'; wb.targetStructureId = null; wb.targetAgentId = null;
+      wb.steerX = null; wb.steerZ = null; wb.ram = null; wb.siegeCamp = null;
+      const title = outcome === 'vassal' ? 'The Keep Falls — A Vassal Swears' : 'The Keep Falls — Plundered';
+      const text = `${wb.name} storms the ${oldClanName} keep at ${transferred ? transferred.name : 'the seat'}. The defenders’ banner is torn down and raised again in the colours of the ${attackerName}. ${outcome === 'vassal' ? `The ${oldClanName} bend the knee as vassals of the ${attackerName}; their chief swears service and tribute.` : `The keep is given over to plunder: ${lootCoin} coin and stores are carried off, and the ${oldClanName} are left to bury their dead.`} ${wb.casualties || 0} of the attackers fell; the survivors retreat with the banner, and the broken defenders fall back toward their camp.`;
+      this.log(title, text, 'war', true);
+      this.refreshTitles();
+      return;
+    }
+    const lootCoin = Math.round(10 + this.rand() * 8);
+    this.addTreasury(lootCoin, 'toll');
+    this.addRoyalStock('grain', 2 + this.rand() * 2);
+    if (oldClanId) for (const h of this.holdings) if (h.ownerClan === oldClanId) { h.wealth = Math.max(0, h.wealth * 0.8); h.loyalty = clamp((h.loyalty || 0) - 6, 0, 100); }
+    this.log('A Camp Is Plundered', `${wb.name} breaks the ${oldClanName} ${stName} and carries off ${lootCoin} coin and stores. Smoke rises from the ruin.`, 'war', true);
+    if (!wb.defending) {
+      wb.sacks = (wb.sacks || 0) + 1;
+      const nextId = oldClanId && wb.sacks < 2 ? this.pickAutoTarget(wb.clan, oldClanId) : null;
+      if (nextId && nextId !== st.id) {
+        const next = this.structures.find(s => s.id === nextId);
+        wb.targetStructureId = nextId; wb.targetClan = next ? next.clan : wb.targetClan;
+        wb.state = 'march'; wb.ram = null; wb.siegeCamp = null;
+      } else {
+        wb.targetStructureId = null; wb.state = 'returning'; wb.ram = null; wb.siegeCamp = null;
+      }
+    } else { wb.state = 'holding'; wb.quietT = 0; }
+  }
+
+  autoMusterCheck() {
+    for (const clan of this.clans) {
+      if (clan.id === 'outlaw' || clan.hidden || clan.pop < 9) continue;
+      if (this.warbands.some(w => w.clan === clan.id && w.state !== 'disbanded')) continue;
+      if (this.time < (this.warbandCooldown[clan.id] || 0)) continue;
+      const leader = clan.leaderId ? this.agent(clan.leaderId) : null;
+      if (!leader || leader.dead) continue;
+      let rivalId = null;
+      for (const key of this.feuds) {
+        const [a, b] = key.split('|');
+        if (a === clan.id) { rivalId = b; break; }
+        if (b === clan.id) { rivalId = a; break; }
+      }
+      const rc = rivalId ? this.clanMap[rivalId] : null;
+      if (!rc || rc.id === 'outlaw' || rc.hidden || rc.pop <= 0) rivalId = null;
+      const isKingClan = !!(this.kingId && this.agent(this.kingId) && this.agent(this.kingId).clan === clan.id);
+      if (!rivalId && isKingClan) {
+        const def = this.holdings.find(h => h.ownerClan && h.ownerClan !== clan.id && (h.fealty === 'rebellious' || h.fealty === 'refusing') && this.clanMap[h.ownerClan] && this.clanMap[h.ownerClan].pop >= 4);
+        if (def) rivalId = def.ownerClan;
+      }
+      if (!rivalId) continue;
+      if (this.rand() > 0.12) continue;
+      const targetId = this.pickAutoTarget(clan.id, rivalId);
+      if (!targetId) continue;
+      const wb = this.createWarband(clan.id, { targetStructureId: targetId, targetClan: rivalId, playerControlled: false });
+      if (wb) this.warbandCooldown[clan.id] = this.time + 110 + this.rand() * 60;
+    }
+  }
+
+  updateWarbands(dt) {
+    if (!this.warbands) return;
+    this.warbandCheckT -= dt;
+    if (this.warbandCheckT <= 0) {
+      this.warbandCheckT = 1.7 + this.rand() * 0.8;
+      this.autoMusterCheck();
+    }
+    for (const wb of [...this.warbands]) {
+      if (wb.state === 'disbanded') continue;
+      wb.members = wb.members.filter(id => { const a = this.agent(id); return a && !a.dead; });
+      if (!wb.members.length) { this.removeWarband(wb, 'wiped'); continue; }
+      let leader = wb.leaderId ? this.agent(wb.leaderId) : null;
+      if (!leader || leader.dead || leader.warbandId !== wb.id) {
+        const next = wb.members.map(id => this.agent(id)).find(a => a && !a.dead && (a.warbandRole === 'shield' || a.warbandRole === 'leader')) || this.agent(wb.members[0]);
+        if (next) { wb.leaderId = next.id; next.warbandRole = 'leader'; next.shield = true; }
+      }
+      let target = wb.targetStructureId ? this.structures.find(s => s.id === wb.targetStructureId && s.built) : null;
+      if (wb.targetStructureId && (!target || target.clan === wb.clan)) {
+        if (!wb.defending && wb.state !== 'returning' && wb.state !== 'retreating') {
+          if (!wb.playerControlled) {
+            const nextId = this.pickAutoTarget(wb.clan, wb.targetClan);
+            if (nextId) {
+              wb.targetStructureId = nextId;
+              const ns = this.structures.find(s => s.id === nextId);
+              wb.targetClan = ns ? ns.clan : wb.targetClan;
+              wb.ram = null; wb.siegeCamp = null; wb.state = 'march';
+            } else {
+              wb.targetStructureId = null; wb.targetClan = null; wb.ram = null; wb.siegeCamp = null; wb.state = 'returning';
+            }
+          } else {
+            wb.targetStructureId = null; wb.ram = null; wb.siegeCamp = null;
+            if (wb.state === 'siege') wb.state = 'holding';
+          }
+          target = wb.targetStructureId ? this.structures.find(s => s.id === wb.targetStructureId && s.built) : null;
+        }
+      }
+      if (wb.state === 'returning' || wb.state === 'retreating') {
+        const d = this.updateWarbandAnchor(wb, wb.homeX, wb.homeZ, 1.0, dt);
+        this.updateWarbandFormation(wb, dt);
+        if (d <= 2.6 || this.time - wb.created > 230) {
+          this.removeWarband(wb, wb.state === 'retreating' ? 'retreated' : 'returned');
+          continue;
+        }
+        continue;
+      }
+      if (wb.state === 'muster') {
+        if (target) wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
+        else if (wb.steerX != null) wb.facing = Math.atan2(wb.steerX - wb.x, wb.steerZ - wb.z);
+        this.updateWarbandFormation(wb, dt);
+        this.updateWarbandCombat(wb, dt);
+        const slots = this.warbandSlots(wb);
+        let gathered = true;
+        for (const id of wb.members) {
+          const a = this.agent(id); const slot = slots.get(id);
+          if (a && slot && Math.hypot(a.x - slot.x, a.z - slot.z) > 1.35) { gathered = false; break; }
+        }
+        if (this.time >= wb.musterUntil || gathered) {
+          if (target && !wb.defending) wb.state = 'march';
+          else if (wb.targetAgentId) wb.state = 'march';
+          else if (wb.steerX != null) wb.state = 'steered';
+          else wb.state = 'holding';
+        }
+        continue;
+      }
+      if (wb.state === 'holding') {
+        if (wb.defending) {
+          let foeNear = false;
+          for (const id of wb.members) {
+            const a = this.agent(id);
+            if (a && !a.dead && this.nearestWarbandFoe(a, 15)) { foeNear = true; break; }
+          }
+          if (foeNear) wb.quietT = 0; else wb.quietT += dt;
+          const protect = wb.protectStructureId ? this.structures.find(s => s.id === wb.protectStructureId && s.built && s.clan === wb.clan) : null;
+          if (wb.quietT > 8 || !protect) wb.state = 'returning';
+        }
+        this.updateWarbandFormation(wb, dt);
+        this.updateWarbandCombat(wb, dt);
+        continue;
+      }
+      if (wb.state === 'steered') {
+        if (wb.steerX == null || wb.steerZ == null) { wb.state = 'holding'; continue; }
+        const d = this.updateWarbandAnchor(wb, wb.steerX, wb.steerZ, 0.95, dt);
+        this.updateWarbandFormation(wb, dt);
+        this.updateWarbandCombat(wb, dt);
+        if (d <= 0.8) { wb.state = 'holding'; wb.steerX = null; wb.steerZ = null; }
+        continue;
+      }
+      if (wb.state === 'march') {
+        let goal = null, doneAt = 0.85;
+        if (target) {
+          const sr = STRUCTURES[target.type]?.radius || 2.5;
+          let dx = wb.x - target.x, dz = wb.z - target.z;
+          let len = Math.hypot(dx, dz);
+          if (len < 0.05) { dx = -Math.sin(wb.facing); dz = -Math.cos(wb.facing); len = 1; }
+          const approach = sr + 4.2;
+          goal = { x: clamp(target.x + (dx / len) * approach, -40, 40), z: clamp(target.z + (dz / len) * approach, -40, 40) };
+          wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
+        } else if (wb.targetAgentId) {
+          const ta = this.agent(wb.targetAgentId);
+          if (ta && !ta.dead) { goal = { x: ta.x, z: ta.z }; wb.facing = Math.atan2(ta.x - wb.x, ta.z - wb.z); doneAt = 4.5; }
+          else { wb.targetAgentId = null; wb.state = 'holding'; }
+        } else if (wb.steerX != null && wb.steerZ != null) {
+          goal = { x: wb.steerX, z: wb.steerZ };
+        }
+        if (!goal) { wb.state = 'holding'; continue; }
+        const d = this.updateWarbandAnchor(wb, goal.x, goal.z, 0.95, dt);
+        if (target) wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
+        this.updateWarbandFormation(wb, dt);
+        this.updateWarbandCombat(wb, dt);
+        if (target && d <= 0.85) this.beginSiege(wb, target);
+        else if (!target && wb.targetAgentId && d <= doneAt) wb.state = 'battle';
+        else if (!target && d <= 0.85) wb.state = 'holding';
+        continue;
+      }
+      if (wb.state === 'battle') {
+        const ta = wb.targetAgentId ? this.agent(wb.targetAgentId) : null;
+        if (!ta || ta.dead) { wb.targetAgentId = null; wb.state = 'holding'; }
+        else {
+          this.updateWarbandAnchor(wb, ta.x, ta.z, 0.85, dt);
+          wb.facing = Math.atan2(ta.x - wb.x, ta.z - wb.z);
+          this.updateWarbandFormation(wb, dt);
+          this.updateWarbandCombat(wb, dt);
+        }
+        continue;
+      }
+      if (wb.state === 'siege') {
+        if (!target) { wb.state = wb.playerControlled ? 'holding' : 'returning'; continue; }
+        wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
+        this.updateWarbandFormation(wb, dt);
+        this.updateWarbandCombat(wb, dt);
+        if (target.type === 'keep' || target.type === 'wall') {
+          if (!wb.ram) wb.ram = { x: wb.x, z: wb.z, progress: 0, built: false, attacking: false, targetId: target.id, facing: wb.facing, swing: 0 };
+          if (wb.ram.progress < 1) {
+            wb.ram.progress = Math.min(1, wb.ram.progress + dt / 5.5);
+            if (wb.ram.progress >= 1) {
+              wb.ram.built = true;
+              this.log('A Battering Ram Is Ready', `${wb.name} finishes binding a heavy ram beneath wet hides. Its iron head turns toward the ${this.clanMap[target.clan]?.name || ''} ${STRUCTURES[target.type]?.name || 'wall'}.`, 'war', false);
+            }
+          } else {
+            const sr = STRUCTURES[target.type]?.radius || 2.5;
+            let dx = target.x - wb.ram.x, dz = target.z - wb.ram.z;
+            let len = Math.hypot(dx, dz) || 1;
+            const reach = sr + 1.45;
+            if (len > reach + 0.05) {
+              const step = Math.min(len - reach, 0.85 * dt);
+              wb.ram.x += (dx / len) * step; wb.ram.z += (dz / len) * step;
+              wb.ram.facing = Math.atan2(dx, dz);
+            } else {
+              wb.ram.attacking = true;
+              wb.ram.facing = Math.atan2(dx, dz);
+              wb.ram.swing = (wb.ram.swing || 0) + dt;
+              this.damageStructure(target, 24 * dt, wb);
+            }
+          }
+        } else {
+          const shields = wb.members.map(id => this.agent(id)).filter(a => a && !a.dead && (a.warbandRole === 'shield' || a.warbandRole === 'leader')).length;
+          this.damageStructure(target, (7 + shields * 1.4) * dt, wb);
+        }
+        continue;
+      }
+    }
+  }
+
+  warbandStateLabel(wb, target) {
+    const targetName = target ? `${this.clanMap[target.clan]?.name || ''} ${STRUCTURES[target.type]?.name || 'camp'}`.trim() : (wb.targetAgentId ? 'enemy host' : '');
+    switch (wb.state) {
+      case 'muster': return 'Gathering';
+      case 'march': return targetName ? `Marching on ${targetName}` : 'Marching';
+      case 'siege': return `Sieging ${targetName || 'camp'}${wb.ram ? (wb.ram.built ? ' · ram at the gate' : ' · raising ram') : ''}`;
+      case 'battle': return 'Fighting';
+      case 'steered': return 'Marching under command';
+      case 'holding': return wb.defending ? 'Holding the walls' : 'Holding';
+      case 'returning': return 'Returning home';
+      case 'retreating': return 'Retreating';
+      default: return 'Warband';
+    }
+  }
+
+  warbandReport() {
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && c.pop > 0).map(c => {
+      const wb = this.warbands.find(w => w.clan === c.id && w.state !== 'disbanded');
+      const leader = c.leaderId ? this.agent(c.leaderId) : null;
+      const targets = this.warbandTargets(c.id).map(t => ({ id: t.id, label: t.label }));
+      let wbInfo = null;
+      if (wb) {
+        const members = wb.members.map(id => this.agent(id)).filter(a => a && !a.dead);
+        const leaderA = wb.leaderId ? this.agent(wb.leaderId) : null;
+        const target = wb.targetStructureId ? this.structures.find(s => s.id === wb.targetStructureId && s.built) : null;
+        wbInfo = {
+          id: wb.id, clan: c.id, leaderName: leaderA ? leaderA.name : '—',
+          members: members.length,
+          shield: members.filter(a => a.warbandRole === 'shield' || a.warbandRole === 'leader').length,
+          archers: members.filter(a => a.warbandRole === 'archer').length,
+          state: wb.state, stateLabel: this.warbandStateLabel(wb, target),
+          targetStructureId: wb.targetStructureId || null,
+          targetName: target ? `${this.clanMap[target.clan]?.name || ''} ${STRUCTURES[target.type]?.name || ''}`.trim() : (wb.targetAgentId ? 'enemy host' : null),
+          targetClan: wb.targetClan || null,
+          targetClanName: wb.targetClan && this.clanMap[wb.targetClan] ? this.clanMap[wb.targetClan].name : '',
+          playerControlled: !!wb.playerControlled, defending: !!wb.defending,
+          ramProgress: wb.ram ? wb.ram.progress : 0,
+          ramBuilt: !!(wb.ram && wb.ram.built), ramAttacking: !!(wb.ram && wb.ram.attacking),
+          casualties: wb.casualties || 0,
+          x: wb.x, z: wb.z,
+        };
+      }
+      return {
+        id: c.id, name: c.name, tint: c.tint, pop: c.pop,
+        leaderName: leader && !leader.dead ? leader.name : 'No chief',
+        canMuster: !wb && (c.pop || 0) >= 5 && !!(leader && !leader.dead),
+        cooldown: Math.max(0, (this.warbandCooldown[c.id] || 0) - this.time),
+        warband: wbInfo, targets,
+      };
+    });
+    return { clans, warbands: clans.map(c => c.warband).filter(Boolean) };
+  }
+
+  // ---------------------------------------------------------------------------
   // Crown Campaign: starting century & ruler, objectives, events & outcome
   // ---------------------------------------------------------------------------
 
@@ -4634,7 +5438,7 @@ export class AshenSim {
       treasuryGoal: century.treasuryGoal, claimGoal: century.claimGoal,
       rivalClaimsSurvived: 0, claimsSpawned: 0, claims: [], claimSeq: 0, eventSeq: 0,
       nextEventAt: this.time + 26 + this.rand() * 12, nextClaimAt: this.time + 18 + this.rand() * 8,
-      events: [], chronicle: [], lastEvent: null,
+      events: [], chronicle: [], lastEvent: null, headlessSince: 0,
       endedAt: 0,
     };
     this.campaign = campaign;
@@ -4778,9 +5582,22 @@ export class AshenSim {
     }
     const clan = this.clanMap[c.rulerClan];
     const head = clan && clan.leaderId ? this.agent(clan.leaderId) : null;
-    if (!clan || clan.pop <= 0 || !head || head.dead) {
+    const livingHead = !!(head && !head.dead);
+    const heir = clan && clan.heirId ? this.agent(clan.heirId) : null;
+    const regent = clan && clan.regentId ? this.agent(clan.regentId) : null;
+    const pendingSuccession = !!(clan && (clan.crisis || (heir && !heir.dead) || (regent && !regent.dead)));
+    if (!clan || clan.pop <= 0) {
       this.campaignEnd('defeat', `The house of ${c.rulerName} has no living chief left to rule. Its banner falls in the valley.`);
       return;
+    }
+    if (!livingHead && !pendingSuccession) {
+      c.headlessSince = c.headlessSince || this.time;
+      if (this.time - c.headlessSince >= 4) {
+        this.campaignEnd('defeat', `The house of ${c.rulerName} has no living chief left to rule. Its banner falls in the valley.`);
+        return;
+      }
+    } else {
+      c.headlessSince = 0;
     }
     const holdsCrown = this.campaignHoldsCrown();
     const ownsAny = this.holdings.some(h => h.ownerClan === c.rulerClan);
