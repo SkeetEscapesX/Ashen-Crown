@@ -219,6 +219,12 @@ export const TECHS = {
     title: 'The First Hide Cloak',
     text: 'A flint edge strips a pelt into a cloak. Winter is still cruel, but no longer certain.',
   },
+  husbandry: {
+    name: 'Animal Husbandry', era: 3, reward: 76,
+    needs: { hide: 2, food: 3 }, requires: ['farming', 'hunting'], context: 'social',
+    title: 'The Herd Is Tamed',
+    text: 'Halters of braided hide and a pen of woven hurdles. Wild boars and young oxen are driven in and fed by hand, and the clan learns that a living herd can be kept.',
+  },
   law: {
     name: 'The Blood Law', era: 3, reward: 48,
     needs: null, requires: ['fire'], context: 'social',
@@ -250,13 +256,14 @@ export const TECHS = {
     text: 'Shields are painted in the clan colour. The young are called by name, and plans are whispered for the next dry moon.',
   },
 };
-export const TECH_ORDER = ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hunting', 'law', 'faith', 'smelting', 'forging', 'warband'];
+export const TECH_ORDER = ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hunting', 'husbandry', 'law', 'faith', 'smelting', 'forging', 'warband'];
 
 export const STRUCTURES = {
   campfire: { name: 'campfire', needs: { wood: 2, stone: 1 }, radius: 1.8, req: ['fire'], title: 'A Hearth is Built', text: 'The first clan fire crackles inside its ring of stones.', lights: true, warm: 7 },
   market: { name: 'market stall', needs: { wood: 3, stone: 1 }, radius: 2.3, req: [], title: 'A Market Stall Rises', text: 'A timber counter under a patched awning, where grain, iron and hides change hands.', },
   workshop: { name: 'workshop', needs: { wood: 4, stone: 2 }, radius: 2.6, req: ['tools'], title: 'A Roof Against the Sky', text: 'A lean-to workbench rises: timber posts, a hide awning, and a stone anvil-to-be.', },
   farm: { name: 'farm', needs: { wood: 2, stone: 1 }, radius: 2.5, req: ['farming'], title: 'The First Furrow', text: 'Wooden furrows are cut beside the river and the first grain is pressed into wet earth.', farm: true },
+  corral: { name: 'corral', needs: { wood: 5, stone: 1 }, radius: 3.0, req: ['husbandry'], title: 'A Corral Is Raised', text: 'Woven hurdles and a stone trough enclose a muddy pen. Wild boars and young oxen are driven inside, and the clan learns to keep a living herd.', },
   kiln: { name: 'kiln', needs: { stone: 4, clay: 2, wood: 1 }, radius: 2.2, req: ['pottery'], title: 'Smoke Rises from the Kiln', text: 'A clay dome is stacked over hot coals. It will bake clay, then iron.', lights: true },
   forge: { name: 'forge', needs: { stone: 3, iron: 2, wood: 1 }, radius: 2.5, req: ['forging'], title: 'The First Forge', text: 'Iron glows on the anvil while sparks scatter into the dark.', lights: true },
   wall: { name: 'palisade', needs: { stone: 4, wood: 2 }, radius: 2.9, req: ['masonry'], title: 'A Wall is Raised', text: 'Sharpened stakes and rough stone bite into the earth to guard the clan.', },
@@ -353,7 +360,7 @@ export const CAMPAIGN_CENTURIES = {
   hearth: {
     id: 'hearth', name: 'The Age of Hearths', year: 35, era: 'Hearths & Furrows',
     desc: 'The first hearths have become villages. Farmsteads, workshops, shrines and walls stand around each camp, and the clans are ready to be bound under one crown.',
-    techs: ['fire', 'tools', 'farming', 'pottery', 'masonry', 'faith', 'law', 'hunting'],
+    techs: ['fire', 'tools', 'farming', 'pottery', 'masonry', 'faith', 'law', 'hunting', 'husbandry'],
     prebuild: ['campfire', 'workshop', 'farm', 'wall', 'shrine'], treasury: 190,
     stock: { grain: 72, wood: 78, stone: 60, iron: 26 },
     treasuryGoal: 320, claimGoal: 2, crownRuler: false, bonus: 'Era III start · hearths, farms, shrines and walls · larger stores',
@@ -361,8 +368,8 @@ export const CAMPAIGN_CENTURIES = {
   iron: {
     id: 'iron', name: 'The Iron Century', year: 92, era: 'Iron & Ash',
     desc: 'Keeps, forges and scholars stand across the valley. You already wear the High Crown — now you must hold it against ambitious lords and rivals.',
-    techs: ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hunting', 'law', 'faith', 'smelting', 'forging', 'warband'],
-    prebuild: ['campfire', 'workshop', 'farm', 'kiln', 'forge', 'wall', 'shrine', 'keep'], treasury: 280,
+    techs: ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hunting', 'husbandry', 'law', 'faith', 'smelting', 'forging', 'warband'],
+    prebuild: ['campfire', 'workshop', 'farm', 'corral', 'kiln', 'forge', 'wall', 'shrine', 'keep'], treasury: 280,
     stock: { grain: 92, wood: 92, stone: 76, iron: 46 },
     treasuryGoal: 420, claimGoal: 2, crownRuler: true, bonus: 'Era V start · keeps and forges · begin as High King with rival claims ahead',
   },
@@ -593,11 +600,13 @@ export class AshenSim {
       const a = this.rand() * 6.28, rad = 8 + this.rand() * 32;
       x = Math.cos(a) * rad; z = Math.sin(a) * rad; tries++;
     } while (tries < 30 && (heightAt(x, z) < 0.45 || Math.abs(x - riverX(z)) < 3.4));
-    const kind = this.rand() < 0.55 ? 'boar' : 'deer';
+    const roll = this.rand();
+    const kind = roll < 0.46 ? 'boar' : roll < 0.78 ? 'deer' : 'ox';
+    const hp = kind === 'ox' ? 78 : kind === 'boar' ? 42 : 30;
     this.animals.push({
       id: this.animals.length + 1 + Math.floor(this.rand() * 1000), kind, x, z, y: groundHeight(x, z),
-      facing: this.rand() * 6.28, health: kind === 'boar' ? 42 : 30, maxHealth: 42, alive: true,
-      speed: kind === 'boar' ? 1.08 : 1.3, timer: 0, tx: x, tz: z, phase: this.rand() * 6, respawn: 0, hide: 2,
+      facing: this.rand() * 6.28, health: hp, maxHealth: hp, alive: true,
+      speed: kind === 'ox' ? 0.95 : kind === 'boar' ? 1.08 : 1.3, timer: 0, tx: x, tz: z, phase: this.rand() * 6, respawn: 0, hide: kind === 'ox' ? 3 : 2,
     });
   }
 
@@ -672,7 +681,7 @@ export class AshenSim {
       knows: new Set(), discoveries: [], kills: 0, scars: 0, ritualCount: 0, tributes: 0,
       title: '', deadTitle: '', cult: null, outlawT: 0,
       dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
-      unitType: null, royalTroop: false,
+      unitType: null, royalTroop: false, clanRole: null, herderOf: null,
       warbandId: null, warbandRole: null, shield: false,
       action: 'idle', target: null, targetPoint: null, targetKey: null, order: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
@@ -857,6 +866,49 @@ export class AshenSim {
     return this.structures.find(s => s.clan === clanId && !s.built) || null;
   }
 
+  clanCorral(clanId) {
+    return this.structures.find(s => s.built && s.type === 'corral' && s.clan === clanId) || null;
+  }
+
+  clanYokedOxen(clanId) {
+    const c = this.clanCorral(clanId);
+    return c ? Math.max(0, Math.min(2, c.oxen || 0)) : 0;
+  }
+
+  clanHaulMult(clanId) {
+    return 1 + this.clanYokedOxen(clanId) * 0.25;
+  }
+
+  farmYieldMult(s) {
+    if (!s || s.type !== 'farm') return 1;
+    let m = 1;
+    if (s.plough) m += 0.35;
+    if (!s.royal) m += this.clanYokedOxen(s.clan) * 0.22;
+    return m;
+  }
+
+  initCorral(s) {
+    s.oxen = 2; s.boars = 2;
+    s.breedT = 14 + this.rand() * 8;
+    s.exposure = 0; s.herderId = null; s.tended = false;
+  }
+
+  pickHerder(clanId, corralId) {
+    const clan = this.clanMap[clanId];
+    if (!clan) return null;
+    const free = [], fallback = [];
+    for (const a of this.agents) {
+      if (a.dead || a.clan !== clanId || a.age < 16) continue;
+      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf) continue;
+      if (a.clanRole === 'herder' && a.herderOf !== corralId) continue;
+      if (a.warbandId) { fallback.push(a); continue; }
+      free.push(a);
+    }
+    const pool = free.length ? free : fallback;
+    if (!pool.length) return null;
+    return pool[Math.floor(this.rand() * pool.length)] || pool[0];
+  }
+
   canSeeNearest(agent, kind, maxDist = 60) {
     let best = null, bestD = maxDist * maxDist;
     for (const n of this.resources) {
@@ -1028,6 +1080,7 @@ export class AshenSim {
     s.built = true; s.progress = 1; s.version++;
     const meta = STRUCTURES[s.type];
     const clan = this.clanMap[s.clan];
+    if (s.type === 'corral') this.initCorral(s);
     this.first(`struct_${s.type}`, () => {
       this.log(meta.title, `${meta.text} (${clan.name})`, 'build', true);
       if (s.type === 'keep') this.log('Iron Crown Rising', 'Mortared stone now overlooks the valley. Whoever commands the keep commands the roads.', 'build', true);
@@ -1051,6 +1104,7 @@ export class AshenSim {
     if (this.knows.has('fire') && !has('campfire')) return 'campfire';
     if (this.knows.has('tools') && !has('workshop')) return 'workshop';
     if (this.knows.has('farming') && !has('farm')) return 'farm';
+    if (this.knows.has('husbandry') && has('farm') && !has('corral')) return 'corral';
     if (this.knows.has('pottery') && !has('kiln')) return 'kiln';
     if (this.knows.has('smelting') && !has('forge')) return 'forge';
     if (this.knows.has('masonry') && !has('wall')) return 'wall';
@@ -1615,6 +1669,20 @@ export class AshenSim {
     }
     // Player commands are directives layered over the autonomous mind: obey until done, then resume AI.
     if (agent.order && this.applyOrderStep(agent)) return;
+    // Herders keep to the pen unless hunger, cold, hurt, weariness or danger pulls them away.
+    if (agent.clanRole === 'herder' && agent.clan !== 'outlaw') {
+      const corral = this.clanCorral(agent.clan);
+      const herd = corral ? (corral.oxen || 0) + (corral.boars || 0) : 0;
+      const urgent = agent.hunger > 78 || agent.cold > 78 || agent.stamina < 16 || agent.health < 35 || (s.threat && agent.fear > 30);
+      if (herd > 0 && !urgent) {
+        agent.action = 'tend'; agent.lastChoice = -1;
+        agent.target = corral; agent.targetKey = 'structure'; agent.targetPoint = null;
+        agent.working = 0; agent.sprinting = false;
+        const dist = Math.hypot(corral.x - agent.x, corral.z - agent.z);
+        agent.thinkTimer = Math.min(5, Math.max(0.8, dist / 1.3) + 0.4);
+        return;
+      }
+    }
     const outputs = agent.brain.forward(s.inputs);
     const bias = this.actionBias(agent, s);
     const prevIdx = BRAIN_ACTIONS.indexOf(agent.action);
@@ -1760,6 +1828,11 @@ export class AshenSim {
         agent.targetPoint = p; agent.sprinting = true;
         break;
       }
+      case 'tend': {
+        const corral = this.clanCorral(agent.clan);
+        if (corral) { agent.target = corral; agent.targetKey = 'structure'; }
+        break;
+      }
     }
   }
 
@@ -1818,6 +1891,7 @@ export class AshenSim {
     this.updateResources(dt);
     this.updateAnimals(dt);
     this.updateAgents(dt);
+    this.updateHusbandry(dt);
     this.updateWarbands(dt);
     this.updateArrows(dt);
     this.updateClans(dt);
@@ -1893,6 +1967,95 @@ export class AshenSim {
       }
       if (isWater(an.x, an.z) && !this.frozen) an.x += 0.06 * Math.sign(riverX(an.z) - an.x || 1);
       an.y = groundHeight(an.x, an.z);
+    }
+  }
+
+  updateHusbandry(dt) {
+    for (const a of this.agents) {
+      if (a.clanRole !== 'herder') continue;
+      const c = a.herderOf ? this.structures.find(s => s.id === a.herderOf && s.type === 'corral' && s.built) : null;
+      if (a.dead || !c || c.clan !== a.clan) { a.clanRole = null; a.herderOf = null; }
+    }
+    const winter = this.seasonIndex === 3;
+    const famine = !!this.famineActive;
+    for (const s of this.structures) {
+      if (!s.built) continue;
+      if (s.type === 'corral') {
+        if (s.oxen == null) this.initCorral(s);
+        const clan = this.clanMap[s.clan];
+        if (!clan || clan.id === 'outlaw') continue;
+        let herder = s.herderId ? this.agent(s.herderId) : null;
+        const herdTotal = (s.oxen || 0) + (s.boars || 0);
+        if (herdTotal <= 0) {
+          if (herder && herder.herderOf === s.id) { herder.clanRole = null; herder.herderOf = null; }
+          s.herderId = null; s.tended = false; s.exposure = 0;
+          continue;
+        }
+        const herderOk = herder && !herder.dead && herder.clan === s.clan && herder.id !== clan.leaderId && !herder.royalTroop && !herder.lordOf;
+        if (!herderOk) {
+          if (herder && herder.herderOf === s.id) { herder.clanRole = null; herder.herderOf = null; }
+          herder = this.pickHerder(s.clan, s.id);
+          if (herder) { herder.clanRole = 'herder'; herder.herderOf = s.id; }
+          s.herderId = herder ? herder.id : null;
+        } else if (herder.clanRole !== 'herder' || herder.herderOf !== s.id) {
+          herder.clanRole = 'herder'; herder.herderOf = s.id;
+        }
+        const reach = (STRUCTURES.corral?.radius || 3.0) + 1.6;
+        s.tended = !!(herder && !herder.dead && !herder.warbandId && herder.action === 'tend' && Math.hypot(herder.x - s.x, herder.z - s.z) <= reach);
+
+        const cap = 8;
+        if (herdTotal < cap) {
+          const rate = (s.tended ? 1.35 : 0.75) * (famine ? 0.45 : 1) * (winter ? 0.65 : 1) * (1 + Math.min(2, s.oxen || 0) * 0.08);
+          s.breedT = (s.breedT == null ? 14 : s.breedT) - dt * rate;
+          if (s.breedT <= 0) {
+            if ((s.boars || 0) < (s.oxen || 0) && (s.boars || 0) < 6) s.boars = (s.boars || 0) + 1;
+            else if ((s.oxen || 0) < 4) s.oxen = (s.oxen || 0) + 1;
+            else if ((s.boars || 0) < 6) s.boars = (s.boars || 0) + 1;
+            s.breedT = 24 + this.rand() * 16;
+            s.version++;
+            this.first(`herd_birth_${s.clan}`, () => this.log('The Herd Grows', `${clan.name}’s corral grows as new stock is born and raised behind the hurdles. Soon there will be oxen to yoke and boars to keep.`, 'build', false));
+          }
+        }
+        const severity = (winter ? 1 : 0) + (famine ? 1 : 0);
+        if (severity > 0) {
+          const rate = severity * (s.tended ? 0.15 : 1.0);
+          s.exposure = (s.exposure || 0) + dt * rate;
+          if (s.exposure >= 22) {
+            s.exposure = 0;
+            let lost = '';
+            if ((s.oxen || 0) > 0 && ((s.boars || 0) <= 0 || this.rand() < 0.4)) { s.oxen--; lost = 'ox'; }
+            else if ((s.boars || 0) > 0) { s.boars--; lost = 'boar'; }
+            else if ((s.oxen || 0) > 0) { s.oxen--; lost = 'ox'; }
+            if (lost) {
+              s.version++;
+              const remain = (s.oxen || 0) + (s.boars || 0);
+              const cause = winter && famine ? 'the winter famine' : winter ? 'the winter cold' : 'the famine';
+              const tail = remain > 0
+                ? `${remain} beasts remain; ${s.tended ? 'the herder’s lean-to shelters the rest for now' : 'without a herder at the pen, more will follow'}.`
+                : 'The pen stands empty — the herd is lost.';
+              this.log('A Herd Is Lost', `An exposed ${lost === 'ox' ? 'ox' : 'boar'} dies in the ${clan.name} corral as ${cause} takes its toll. ${tail}`, 'crisis', true);
+            }
+          }
+        } else if ((s.exposure || 0) > 0) {
+          s.exposure = Math.max(0, s.exposure - dt * 0.6);
+        }
+      } else if (s.type === 'farm') {
+        if (!s.plough && this.knows.has('husbandry') && this.knows.has('masonry')) {
+          let rate = 1;
+          if (!s.royal) {
+            const corral = this.clanCorral(s.clan);
+            const yoked = corral ? Math.min(2, corral.oxen || 0) : 0;
+            if (yoked > 0) rate += yoked * 0.25;
+          }
+          s.ploughT = (s.ploughT || 0) + dt * rate;
+          if (s.ploughT >= 16) {
+            s.plough = true; s.ploughT = 16; s.version++;
+            const owner = s.royal ? 'The Crown' : (this.clanMap[s.clan]?.name || 'The clan');
+            const key = s.royal ? 'plough_crown' : `plough_${s.clan}`;
+            this.first(key, () => this.log('The Plough Is Yoked', `${owner} fits an iron-shared plough behind yoked oxen. The old furrows are broken deeper, and the farms will yield more for it.`, 'build', true));
+          }
+        }
+      }
     }
   }
 
@@ -2121,7 +2284,7 @@ export class AshenSim {
             const sFarm = a.target;
             if (sFarm.type === 'farm') {
               const bonus = this.weather.bountyT > 0 ? 1.5 : this.weather.droughtT > 0 ? 0.5 : 1;
-              const take = dt * 0.55 * bonus * (this.seasonIndex === 3 ? 0.35 : 1);
+              const take = dt * 0.55 * bonus * (this.seasonIndex === 3 ? 0.35 : 1) * this.farmYieldMult(sFarm);
               a.inv.food += take;
             }
           }
@@ -2151,7 +2314,8 @@ export class AshenSim {
             const n = a.target;
             a.facing = Math.atan2(dx, dz);
             const mat = n.kind === 'tree' ? 'wood' : n.kind;
-            const rate = (0.62 + a.genome.muscle * 0.5) * (this.weather.bountyT > 0 ? 1.3 : 1) * (this.knows.has('tools') ? 1.15 : 1);
+            const rate = (0.62 + a.genome.muscle * 0.5) * (this.weather.bountyT > 0 ? 1.3 : 1) * (this.knows.has('tools') ? 1.15 : 1) *
+              ((n.kind === 'tree' || n.kind === 'stone' || n.kind === 'iron' || n.kind === 'clay') ? this.clanHaulMult(a.clan) : 1);
             const take = Math.min(n.amount, dt * rate);
             n.amount -= take;
             a.inv[mat] = Math.min(60, a.inv[mat] + take * (n.kind === 'tree' ? 1.35 : 1));
@@ -2244,7 +2408,7 @@ export class AshenSim {
           for (const k of Object.keys(site.needs)) {
             const remain = site.needs[k] - site.have[k];
             if (remain > 0.001 && a.inv[k] > 0.01) {
-              const give = Math.min(remain, a.inv[k], dt * 2.4);
+              const give = Math.min(remain, a.inv[k], dt * 2.4 * this.clanHaulMult(a.clan));
               if (give > 0) { a.inv[k] -= give; site.have[k] += give; deposited = true; }
             }
           }
@@ -2266,6 +2430,23 @@ export class AshenSim {
             if (a.thinkTimer > 0.3) a.thinkTimer = 0.3;
             this.addReward(a, -dt * 0.08);
           }
+        }
+        break;
+      }
+      case 'tend': {
+        const corral = a.target && a.targetKey === 'structure' && a.target.type === 'corral' ? a.target : this.clanCorral(a.clan);
+        if (!corral) { a.thinkTimer = Math.min(a.thinkTimer, 0.2); break; }
+        const cdx = corral.x - a.x, cdz = corral.z - a.z, cd = Math.hypot(cdx, cdz);
+        const reach = (STRUCTURES.corral?.radius || 3.0) + 1.4;
+        if (cd > reach) {
+          this.moveToward(a, corral.x, corral.z, speed * 0.86, dt);
+          a.stamina -= dt * 1.2;
+        } else {
+          a.facing = Math.atan2(cdx, cdz);
+          a.working = 0.5;
+          a.stamina = Math.max(0, a.stamina - dt * 0.35);
+          this.addReward(a, dt * 0.18);
+          if (a.thinkTimer > 0.35) a.thinkTimer = 0.35;
         }
         break;
       }
@@ -2402,7 +2583,7 @@ export class AshenSim {
     attacker.working = 0.4;
     if (an.health <= 0) {
       an.alive = false; an.respawn = 26 + this.rand() * 25;
-      attacker.inv.food += 4 + this.rand() * 2;
+      attacker.inv.food += (an.kind === 'ox' ? 7 : 4) + this.rand() * 2;
       attacker.inv.hide += an.hide;
       this.addReward(attacker, 2.6);
       this.blood.push({ id: this.bloodId++, x: an.x, z: an.z, r: 0.45 + this.rand() * 0.35, alpha: 0.55, born: this.time });
@@ -3065,7 +3246,7 @@ export class AshenSim {
       const tx = targetHold ? targetHold.x : (owner ? owner.center[0] : h.x);
       const tz = targetHold ? targetHold.z : (owner ? owner.center[1] : h.z);
       const clanId = owner ? owner.id : lord.clan;
-      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order && !a.warbandId)
+      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order && !a.warbandId && a.clanRole !== 'herder')
         .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
       const squad = pool.slice(0, Math.min(2, 1 + Math.floor((h.garrison || 3) / 4) + (restless ? 1 : 0))).map(a => a.id);
       if (!squad.length) return;
@@ -3355,7 +3536,7 @@ export class AshenSim {
     const want = Math.max(1, Math.min(3, Math.floor((h.garrison || 2) * (h.charter ? 0.35 : 0.2))));
     const king = this.kingId ? this.agent(this.kingId) : null;
     const target = king && !king.dead ? { x: king.x, z: king.z } : { x: h.x, z: h.z };
-    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order && !a.warbandId)
+    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order && !a.warbandId && a.clanRole !== 'herder')
       .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
     const chosen = pool.slice(0, want).map(a => a.id);
     if (!chosen.length) return { ok: false, msg: 'No free warriors to answer the levy' };
@@ -3675,7 +3856,7 @@ export class AshenSim {
         const def = ROYAL_BUILDINGS[s.type];
         if (!def) continue;
         const lvl = s.level || 1;
-        if (def.produce) for (const [k, v] of Object.entries(def.produce)) prod[k] = (prod[k] || 0) + v * lvl;
+        if (def.produce) for (const [k, v] of Object.entries(def.produce)) prod[k] = (prod[k] || 0) + v * lvl * (s.type === 'farm' ? this.farmYieldMult(s) : 1);
         if (def.trade) tradeRate += def.trade * lvl;
         if (def.toll) tollRate += def.toll * lvl;
         if (def.buildSpeed) buildSpeed += def.buildSpeed * lvl;
@@ -5397,6 +5578,7 @@ export class AshenSim {
       id: this.structureId++, type, clan: clan.id, x: spot.x, z: spot.z, y: groundHeight(spot.x, spot.z),
       needs: {}, have: {}, built: true, progress: 1, version: 1, createdAt: this.time, workers: new Set(), near: null,
     };
+    if (type === 'corral') this.initCorral(s);
     if (type === 'shrine') {
       const targets = this.monoliths.length ? [...this.monoliths, ...this.runestones] : this.runestones;
       let best = null, bd = 20 * 20;

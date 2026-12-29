@@ -220,6 +220,11 @@ export class AshenRenderer {
       gold: new THREE.MeshStandardMaterial({ color: 0xd6ac4c, roughness: 0.3, metalness: 0.8, emissive: 0x352407, emissiveIntensity: 0.35 }),
       clay: new THREE.MeshStandardMaterial({ color: 0x9a7358, roughness: 0.94 }),
       hide: new THREE.MeshStandardMaterial({ color: 0x5e4a3a, roughness: 0.98 }),
+      ox: new THREE.MeshStandardMaterial({ color: 0x6f4a31, roughness: 0.95 }),
+      oxDark: new THREE.MeshStandardMaterial({ color: 0x493121, roughness: 0.97 }),
+      boar: new THREE.MeshStandardMaterial({ color: 0x40352c, roughness: 0.97 }),
+      boarDark: new THREE.MeshStandardMaterial({ color: 0x2a221c, roughness: 0.98 }),
+      snout: new THREE.MeshStandardMaterial({ color: 0x7a5c4c, roughness: 0.9 }),
       ember: new THREE.MeshBasicMaterial({ color: 0xff8a2e }),
       emberHot: new THREE.MeshBasicMaterial({ color: 0xffd37a }),
       rune: new THREE.MeshStandardMaterial({ color: 0x5ad7c8, emissive: 0x33b9ac, emissiveIntensity: 1.7, roughness: 0.4 }),
@@ -669,6 +674,8 @@ export class AshenRenderer {
     g.userData.structId = st.id;
     const built = st.built;
     const p = st.progress || 0;
+    const livestock = [];
+    let ploughTeam = null;
     const addFireHere = (x, y, z, scale = 1) => {
       const before = this.fireSources.length;
       this.addFireVisual(g, x, y, z, scale);
@@ -718,8 +725,11 @@ export class AshenRenderer {
         }
         case 'farm': {
           this.addBoxTo(g, 3.3, 0.12, 2.7, this.mats.soil, 0, 0.04, 0, 0, 0, 0, false);
+          if (st.plough) {
+            for (let r = 0; r < 5; r++) this.addBoxTo(g, 3.0, 0.05, 0.12, this.mats.dirt, 0, 0.105, -1.02 + r * 0.51, 0, 0, 0, false);
+          }
           for (let r = 0; r < 4; r++) for (let c = 0; c < 6; c++) {
-            const hh = 0.2 + (st.built ? 0.38 : p * 0.25) + (r % 2) * 0.06;
+            const hh = 0.2 + (st.built ? 0.38 : p * 0.25) + (r % 2) * 0.06 + (st.plough ? 0.08 : 0);
             this.addBoxTo(g, 0.07, hh, 0.07, this.mats.grain, -1.15 + c * 0.46, hh / 2 + 0.08, -0.92 + r * 0.58, 0, c * 0.7, 0.1, false);
             this.addBoxTo(g, 0.05, hh * 0.55, 0.05, this.mats.grain, -1.04 + c * 0.46, hh * 0.35 + 0.08, -0.88 + r * 0.58, 0.25, c, 0, false);
           }
@@ -727,6 +737,79 @@ export class AshenRenderer {
           this.addBoxTo(g, 0.07, 1.6, 0.07, this.mats.woodDark, 1.25, 0.85, -0.9);
           this.addBoxTo(g, 0.85, 0.07, 0.07, this.mats.wood, 1.25, 1.35, -0.9);
           this.addBoxTo(g, 0.34, 0.38, 0.1, this.mats.thatch, 1.25, 1.32, -0.86);
+          if (st.plough) {
+            const team = new THREE.Group();
+            const teamLegs = [];
+            for (const sx of [-0.42, 0.42]) {
+              const ox = this.buildHerdAnimal('ox', 0.54);
+              ox.group.position.set(sx, 0.06, 0.34);
+              team.add(ox.group);
+              teamLegs.push(...ox.legs);
+            }
+            const addT = (w, h, d, mat, x, y, z, rx = 0) => {
+              const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+              m.position.set(x, y, z); m.rotation.x = rx;
+              m.castShadow = true; m.receiveShadow = true; m.userData.ownedGeometry = true;
+              team.add(m); return m;
+            };
+            addT(1.12, 0.08, 0.09, this.mats.woodDark, 0, 0.72, 0.62);
+            addT(0.09, 0.09, 1.0, this.mats.wood, 0, 0.44, -0.28, 0.16);
+            addT(0.32, 0.26, 0.48, this.mats.woodDark, 0, 0.28, -0.82, -0.22);
+            addT(0.42, 0.11, 0.24, this.mats.iron, 0, 0.14, -1.04, -0.08);
+            addT(0.05, 0.56, 0.05, this.mats.woodDark, -0.2, 0.6, -0.52, 0.25);
+            addT(0.05, 0.56, 0.05, this.mats.woodDark, 0.2, 0.6, -0.52, 0.25);
+            team.position.set(-0.15, 0.08, 0.32);
+            g.add(team);
+            ploughTeam = { group: team, legs: teamLegs, baseX: -0.15, baseZ: 0.32, phase: st.id * 1.7 };
+          }
+          break;
+        }
+        case 'corral': {
+          this.addBoxTo(g, 4.7, 0.06, 4.1, this.mats.dirt, 0, 0.03, 0, 0, 0, 0, false);
+          const addPost = (x, z) => this.addCylTo(g, 0.07, 0.09, 1.2, this.mats.woodDark, x, 0.6, z, 5);
+          const addRail = (x1, z1, x2, z2, y) => {
+            const dx = x2 - x1, dz = z2 - z1, len = Math.hypot(dx, dz);
+            if (len < 0.02) return;
+            this.addBoxTo(g, 0.09, 0.11, len, this.mats.wood, (x1 + x2) / 2, y, (z1 + z2) / 2, 0, Math.atan2(dx, dz), 0);
+          };
+          for (const x of [-2.35, -1.18, 0, 1.18, 2.35]) addPost(x, -2.05);
+          addRail(-2.35, -2.05, 2.35, -2.05, 0.45);
+          addRail(-2.35, -2.05, 2.35, -2.05, 0.9);
+          for (const x of [-2.35, -1.18, -0.62, 0.62, 1.18, 2.35]) addPost(x, 2.05);
+          addRail(-2.35, 2.05, -0.62, 2.05, 0.45); addRail(-2.35, 2.05, -0.62, 2.05, 0.9);
+          addRail(0.62, 2.05, 2.35, 2.05, 0.45); addRail(0.62, 2.05, 2.35, 2.05, 0.9);
+          for (const x of [-2.35, 2.35]) {
+            for (const z of [-1.0, 0, 1.0]) addPost(x, z);
+            addRail(x, -2.05, x, 2.05, 0.45);
+            addRail(x, -2.05, x, 2.05, 0.9);
+          }
+          // half-open hurdle gate
+          this.addBoxTo(g, 0.08, 0.78, 1.0, this.mats.wood, 0.86, 0.56, 1.66, 0, 0.55, 0);
+          // stone trough, hay and water
+          this.addBoxTo(g, 1.35, 0.24, 0.42, this.mats.woodDark, -1.4, 0.2, 1.42);
+          this.addBoxTo(g, 1.2, 0.1, 0.28, this.mats.hay, -1.4, 0.34, 1.42, 0, 0, 0, false);
+          this.addBoxTo(g, 1.25, 0.07, 0.8, this.mats.hay, 1.3, 0.07, -1.3, 0, 0, 0, false);
+          // lean-to shelter
+          for (const [px, pz] of [[-1.95, -1.8], [-0.7, -1.8], [-1.95, -0.95], [-0.7, -0.95]]) {
+            const ph = pz < -1.4 ? 1.65 : 1.25;
+            this.addCylTo(g, 0.055, 0.07, ph, this.mats.woodDark, px, ph / 2, pz, 5);
+          }
+          this.addBoxTo(g, 1.75, 0.08, 1.25, this.mats.thatch, -1.32, 1.5, -1.38, 0.2, 0, 0, false);
+          // domesticated boars and oxen
+          const oxN = Math.max(0, Math.min(4, st.oxen || 0));
+          const boarN = Math.max(0, Math.min(6, st.boars || 0));
+          const totalSlots = oxN + boarN;
+          for (let i = 0; i < totalSlots; i++) {
+            const kind = i < oxN ? 'ox' : 'boar';
+            const ang = (i / Math.max(1, totalSlots)) * Math.PI * 2 + st.id * 0.73 + (kind === 'ox' ? 0.2 : 1.1);
+            const cx = Math.cos(ang) * (kind === 'ox' ? 0.85 : 1.1);
+            const cz = Math.sin(ang) * (kind === 'ox' ? 0.8 : 1.0) + 0.12;
+            const builtAnimal = this.buildHerdAnimal(kind, kind === 'ox' ? 0.72 : 0.82);
+            builtAnimal.group.position.set(cx, 0.06, cz);
+            builtAnimal.group.rotation.y = ang + Math.PI / 2;
+            g.add(builtAnimal.group);
+            livestock.push({ group: builtAnimal.group, legs: builtAnimal.legs, cx, cz, radius: 0.17, phase: st.id * 0.9 + i * 1.9, speed: kind === 'ox' ? 0.5 : 0.85 });
+          }
           break;
         }
         case 'kiln': {
@@ -846,7 +929,7 @@ export class AshenRenderer {
     this.scene.add(g);
     const lanterns = [];
     g.traverse(o => { if (o.userData.marketLantern) lanterns.push(o); });
-    this.structureViews.set(st.id, { group: g, version: st.version, built: st.built, type: st.type, x: st.x, z: st.z, lanterns });
+    this.structureViews.set(st.id, { group: g, version: st.version, built: st.built, type: st.type, x: st.x, z: st.z, lanterns, livestock, ploughTeam });
   }
 
   addRockSmall(g, x, y, z, r) {
@@ -869,6 +952,23 @@ export class AshenRenderer {
         if (st.type === 'market' && v && v.lanterns && v.lanterns.length) {
           const live = sim.marketDay.active;
           for (const l of v.lanterns) l.visible = live;
+        }
+        if (v && v.livestock && v.livestock.length) {
+          for (const L of v.livestock) {
+            const ang = this.clock * L.speed + L.phase;
+            const x = L.cx + Math.cos(ang) * L.radius;
+            const z = L.cz + Math.sin(ang * 0.83 + L.phase) * L.radius;
+            L.group.position.set(x, 0.06 + Math.abs(Math.sin(this.clock * 1.8 + L.phase)) * 0.012, z);
+            L.group.rotation.y = Math.atan2(-Math.sin(ang), Math.cos(ang * 0.83 + L.phase) * 0.83);
+            L.legs.forEach((lg, i) => { lg.rotation.x = Math.sin(this.clock * 2.2 + L.phase + i * Math.PI) * 0.2; });
+          }
+        }
+        if (v && v.ploughTeam) {
+          const P = v.ploughTeam;
+          const ph = this.clock * 0.32 + P.phase;
+          P.group.position.set(P.baseX, 0.08, P.baseZ + Math.sin(ph) * 0.28);
+          P.group.rotation.y = Math.cos(ph) >= 0 ? 0 : Math.PI;
+          P.legs.forEach((lg, i) => { lg.rotation.x = Math.sin(this.clock * 2.1 + i * Math.PI) * 0.18; });
         }
       }
     }
@@ -1355,29 +1455,77 @@ export class AshenRenderer {
     for (let i = barI; i < this.healthBars.length; i++) this.healthBars[i].group.visible = false;
   }
 
+  buildHerdAnimal(kind, scale = 1) {
+    const g = new THREE.Group();
+    const isOx = kind === 'ox';
+    const hide = isOx ? this.mats.ox : this.mats.boar;
+    const dark = isOx ? this.mats.oxDark : this.mats.boarDark;
+    const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
+      m.castShadow = true; m.receiveShadow = true; m.userData.ownedGeometry = true; g.add(m); return m;
+    };
+    const legs = [];
+    const addLeg = (lx, ly, lz, w, h) => {
+      const pivot = new THREE.Group(); pivot.position.set(lx, ly, lz);
+      const geo = new THREE.BoxGeometry(w, h, w); geo.translate(0, -h / 2, 0);
+      const m = new THREE.Mesh(geo, hide);
+      m.castShadow = true; m.receiveShadow = true; m.userData.ownedGeometry = true;
+      pivot.add(m); g.add(pivot); legs.push(pivot);
+    };
+    if (isOx) {
+      add(new THREE.BoxGeometry(0.7, 0.6, 1.28), hide, 0, 0.98, 0);
+      add(new THREE.BoxGeometry(0.58, 0.26, 0.5), dark, 0, 1.3, 0.36);
+      add(new THREE.BoxGeometry(0.42, 0.38, 0.44), hide, 0, 1.08, 0.84);
+      add(new THREE.BoxGeometry(0.28, 0.2, 0.24), this.mats.snout, 0, 0.97, 1.12);
+      for (const sgn of [-1, 1]) {
+        add(new THREE.BoxGeometry(0.16, 0.08, 0.07), dark, sgn * 0.25, 1.28, 0.76);
+        add(new THREE.ConeGeometry(0.055, 0.36, 4), this.mats.bone, sgn * 0.25, 1.35, 0.84, -0.25, 0, sgn * -0.95);
+      }
+      add(new THREE.BoxGeometry(0.06, 0.44, 0.06), dark, 0, 0.96, -0.7, 0.35, 0, 0);
+      add(new THREE.BoxGeometry(0.3, 0.18, 0.06), this.mats.bone, 0, 1.02, 1.23);
+      for (const [lx, lz] of [[-0.26, 0.42], [0.26, 0.42], [-0.26, -0.42], [0.26, -0.42]]) addLeg(lx, 0.66, lz, 0.16, 0.66);
+    } else {
+      add(new THREE.BoxGeometry(0.52, 0.4, 0.92), hide, 0, 0.6, 0);
+      add(new THREE.BoxGeometry(0.12, 0.16, 0.7), dark, 0, 0.84, -0.02);
+      add(new THREE.BoxGeometry(0.34, 0.3, 0.34), hide, 0, 0.6, 0.48);
+      add(new THREE.BoxGeometry(0.22, 0.18, 0.2), this.mats.snout, 0, 0.53, 0.72);
+      for (const sgn of [-1, 1]) {
+        add(new THREE.ConeGeometry(0.035, 0.16, 4), this.mats.bone, sgn * 0.12, 0.55, 0.7, -0.5, 0, sgn * 0.5);
+        add(new THREE.ConeGeometry(0.06, 0.14, 4), dark, sgn * 0.14, 0.78, 0.4, -0.25, 0, sgn * 0.25);
+      }
+      add(new THREE.BoxGeometry(0.05, 0.2, 0.05), dark, 0, 0.56, -0.5, 0.5, 0, 0);
+      for (const [lx, lz] of [[-0.18, 0.3], [0.18, 0.3], [-0.18, -0.3], [0.18, -0.3]]) addLeg(lx, 0.4, lz, 0.12, 0.4);
+    }
+    g.scale.setScalar(scale);
+    return { group: g, legs };
+  }
+
   syncAnimals() {
     const sim = this.sim;
     const t = this.clock;
     for (const an of sim.animals) {
       let view = this.animalViews.get(an.id);
       if (!view) {
-        const g = new THREE.Group();
-        const bodyMat = new THREE.MeshStandardMaterial({ color: an.kind === 'boar' ? 0x4a382b : 0x7d6848, roughness: 0.96 });
-        const body = new THREE.Mesh(this.geos.animalBody, bodyMat); body.position.y = 0.72; body.castShadow = true; g.add(body);
-        const head = new THREE.Mesh(this.geos.animalHead, bodyMat); head.position.set(0, 0.86, 0.6); head.castShadow = true; g.add(head);
-        const snout = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.2, 0.24), this.leatherMat); snout.position.set(0, 0.78, 0.86); g.add(snout);
-        if (an.kind === 'boar') {
-          for (const sgn of [-1, 1]) { const tusk = new THREE.Mesh(this.geos.horn, this.mats.bone); tusk.rotation.x = -0.7; tusk.rotation.z = sgn * 0.5; tusk.position.set(sgn * 0.13, 0.83, 0.92); g.add(tusk); }
+        if (an.kind === 'ox' || an.kind === 'boar') {
+          const built = this.buildHerdAnimal(an.kind, an.kind === 'ox' ? 1.0 : 0.95);
+          this.scene.add(built.group);
+          view = { group: built.group, legs: built.legs };
         } else {
+          const g = new THREE.Group();
+          const bodyMat = new THREE.MeshStandardMaterial({ color: 0x7d6848, roughness: 0.96 });
+          const body = new THREE.Mesh(this.geos.animalBody, bodyMat); body.position.y = 0.72; body.castShadow = true; g.add(body);
+          const head = new THREE.Mesh(this.geos.animalHead, bodyMat); head.position.set(0, 0.86, 0.6); head.castShadow = true; g.add(head);
+          const snout = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.2, 0.24), this.leatherMat); snout.position.set(0, 0.78, 0.86); g.add(snout);
           for (const sgn of [-1, 1]) { const horn = new THREE.Mesh(this.geos.horn, this.mats.bone); horn.position.set(sgn * 0.12, 1.2, 0.45); horn.rotation.z = sgn * -0.35; g.add(horn); }
+          const legs = [];
+          for (const [lx, lz] of [[-0.2, 0.34], [0.2, 0.34], [-0.2, -0.34], [0.2, -0.34]]) {
+            const lg = new THREE.Group(); lg.position.set(lx, 0.5, lz);
+            const lm = new THREE.Mesh(this.geos.animalLeg, bodyMat); lm.castShadow = true; lg.add(lm); g.add(lg); legs.push(lg);
+          }
+          this.scene.add(g);
+          view = { group: g, legs };
         }
-        const legs = [];
-        for (const [lx, lz] of [[-0.2, 0.34], [0.2, 0.34], [-0.2, -0.34], [0.2, -0.34]]) {
-          const lg = new THREE.Group(); lg.position.set(lx, 0.5, lz);
-          const lm = new THREE.Mesh(this.geos.animalLeg, bodyMat); lm.castShadow = true; lg.add(lm); g.add(lg); legs.push(lg);
-        }
-        this.scene.add(g);
-        view = { group: g, legs };
         this.animalViews.set(an.id, view);
       }
       const g = view.group;

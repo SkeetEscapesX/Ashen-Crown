@@ -13,11 +13,13 @@ const ACTION_TEXT = {
   forage: 'foraging for food', gather: 'gathering raw materials', rest: 'resting and recovering',
   socialize: 'seeking company or ritual', build: 'raising a structure', craft: 'tinkering toward a discovery',
   attack: 'hunting, fighting or raiding', flee: 'fleeing danger', move: 'marching under orders', idle: 'standing idle', dead: 'deceased',
+  tend: 'tending the herd and pen',
 };
 const STRUCT_DESC = {
   campfire: 'A ring of stones, dry tinder and stubborn flame. It is the first architecture of safety: warmth, cooked meat and a place to speak laws aloud.',
   workshop: 'A timber lean-to and hide awning over a stone anvil. Tools are knapped, repaired and improved beneath this roof.',
   farm: 'Dark tilled earth and rows of grain beside the river. A scarecrow keeps the first watch over a harvest nobody has to chase.',
+  corral: 'A fenced pen of woven hurdles and a stone trough. Wild boars and oxen are kept and bred here; yoked oxen pull the plough and haul timber, while the herder shelters the herd from winter and famine.',
   kiln: 'River clay fired into a domed oven. The heat inside is fierce enough to bake pots — and later, to make iron weep.',
   forge: 'Stone furnace, charcoal heat and an iron anvil beneath a thatch roof. Blades are born here from red metal and patience.',
   wall: 'Sharpened logs, stone footings and a clan banner. The first boundary that says: this ground is ours.',
@@ -331,6 +333,7 @@ function start() {
     if (d.heir) return 'Heir';
     if (d.claimant) return 'Claimant';
     if (a.warbandId && a.warbandRole) return a.warbandRole === 'archer' ? 'Archer' : a.warbandRole === 'leader' ? 'Banner' : 'Shield';
+    if (a.clanRole === 'herder') return 'Herder';
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].role;
     if (a.clan === 'outlaw') return 'Outlaw';
     if (a.age < 16) return 'Child';
@@ -644,10 +647,11 @@ function start() {
       el.inspDot.style.background = '#e3c174'; el.inspDot.style.color = '#e3c174';
       el.inspSub.textContent = s.built ? 'Raised by the royal economy' : (job && job.paused ? 'Construction paused' : 'Royal construction in progress');
       el.placeDesc.textContent = def ? def.desc : (STRUCT_DESC[s.type] || '');
+      const ploughRow = s.type === 'farm' && s.built ? `<div><span>Plough</span><b>${s.plough ? 'Ploughed by ox team' : (sim.knows.has('husbandry') && sim.knows.has('masonry') ? 'Being upgraded' : 'Not yet ploughed')}</b></div>` : '';
       el.placeMeta.innerHTML = `
         <div><span>Level</span><b>${lvl} / ${def ? def.maxLevel : 1}</b></div>
         <div><span>Status</span><b>${s.built ? 'Complete' : (job && job.paused ? 'Paused' : pct + '% built')}</b></div>
-        <div class="need"><span>Effect</span><b>${esc(def ? buildingEffectText(def, lvl) : 'Royal works')}</b></div>`;
+        <div class="need"><span>Effect</span><b>${esc(def ? buildingEffectText(def, lvl) : 'Royal works')}</b></div>${ploughRow}`;
       el.placeLocate.onclick = () => { renderer.focusOn(s.x, s.z, 1.9); };
       return;
     }
@@ -664,12 +668,19 @@ function start() {
     const needs = Object.keys(s.needs).length ? Object.keys(s.needs).map(k => {
       const done = s.have[k] >= s.needs[k] - 0.001;
       return `<span class="${done ? 'done' : ''}">${k} ${Math.floor(Math.min(s.have[k], s.needs[k]))} / ${s.needs[k]}</span>`;
-    }).join('') : '<span class="done">Trading post established</span>';
+    }).join('') : `<span class="done">${s.type === 'market' ? 'Trading post established' : s.type === 'corral' ? 'Hurdles raised · herd penned' : 'Built by clan labour'}</span>`;
     const near = s.near ? ` · facing ${s.near.kind === 'monolith' ? 'the Black Monolith' : 'an old runestone'}` : '';
+    let extra = '';
+    if (s.built && s.type === 'corral') {
+      const h = s.herderId ? sim.agent(s.herderId) : null;
+      extra = `<div><span>Herd</span><b>${s.oxen || 0} oxen · ${s.boars || 0} boars</b></div><div><span>Yoked oxen</span><b>${Math.min(2, s.oxen || 0)}</b></div><div><span>Herder</span><b>${h && !h.dead ? esc(h.name) : 'None'}${s.tended ? ' · tending' : ''}</b></div>`;
+    } else if (s.built && s.type === 'farm') {
+      extra = `<div><span>Plough</span><b>${s.plough ? 'Ploughed by ox team' : (sim.knows.has('husbandry') && sim.knows.has('masonry') ? 'Being upgraded' : 'Not yet ploughed')}</b></div>`;
+    }
     el.placeMeta.innerHTML = `
       <div><span>Status</span><b>${s.built ? 'Complete' : Math.round(s.progress * 100) + '% built'}</b></div>
-      <div><span>Clan</span><b>${esc(clan.name)}${near}</b></div>
-      <div class="need"><span>${Object.keys(s.needs).length ? 'Materials delivered' : 'Stall'}</span><div class="need-list">${needs}</div></div>`;
+      <div><span>Clan</span><b>${esc(clan.name)}${near}</b></div>${extra}
+      <div class="need"><span>${Object.keys(s.needs).length ? 'Materials delivered' : (s.type === 'market' ? 'Stall' : 'Works')}</span><div class="need-list">${needs}</div></div>`;
     el.placeLocate.onclick = () => { renderer.focusOn(s.x, s.z, 1.9); };
   }
 
@@ -688,6 +699,7 @@ function start() {
       if (h) out.push(`${a.sex === 'f' ? 'Lady' : 'Lord'} of ${h.name}`);
     }
     if (a.warbandId && a.warbandRole && !d.highKing && !d.chief) out.push(a.warbandRole === 'archer' ? 'Warband Archer' : a.warbandRole === 'leader' ? 'Warband Leader' : 'Warband Shield');
+    if (a.clanRole === 'herder' && !a.warbandId && !out.length) out.push('Herder');
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType] && !d.highKing && !d.chief) out.push(`Crown ${ROYAL_UNITS[a.unitType].role}`);
     if (a.clan === 'outlaw' && !out.length) out.push('Outlaw');
     return out;
@@ -711,6 +723,7 @@ function start() {
       if (h) return (a.sex === 'f' ? 'LADY OF ' : 'LORD OF ') + h.name.toUpperCase();
     }
     if (a.warbandId && a.warbandRole) return a.warbandRole === 'archer' ? 'WARBAND ARCHER' : a.warbandRole === 'leader' ? 'WARBAND LEADER' : 'WARBAND SHIELD';
+    if (a.clanRole === 'herder' && !a.warbandId) return 'HERDER';
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].name.toUpperCase();
     if (a.clan === 'outlaw') return 'OUTLAW';
     if (a.age < 16) return 'CHILD';
