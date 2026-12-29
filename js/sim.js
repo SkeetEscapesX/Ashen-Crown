@@ -295,6 +295,38 @@ const RUNESTONES = [{ x: -6, z: -5 }, { x: 8, z: 17 }, { x: 22, z: -4 }];
 
 export const WEAPONS = { club: { name: 'Club', bonus: 1.18 }, axe: { name: 'Flint Axe', bonus: 1.55 }, spear: { name: 'Spear', bonus: 1.7 }, sword: { name: 'Iron Blade', bonus: 2.35 }, bow: { name: 'Long Bow', bonus: 1.5 } };
 
+export const LAWS = {
+  grain_sharing: {
+    id: 'grain_sharing', name: 'Grain Sharing',
+    title: 'A Law Is Passed — Grain Sharing',
+    short: 'Surplus grain feeds the hungry',
+    summary: 'Those with full stores share openly with the hungry, and the clans grow gentler in lean seasons.',
+    effect: 'Surplus grain passes further and faster to the hungry, even across clan lines.',
+  },
+  exile_outlaws: {
+    id: 'exile_outlaws', name: 'Exile of Outlaws',
+    title: 'A Law Is Passed — Exile of Outlaws',
+    short: 'Outlaws are driven from settlements',
+    summary: 'Thieves and bandits are declared outside the law, driven from hearth, field and road.',
+    effect: 'Outlaws are harried away from clan works, and courts favor exile for bandits.',
+  },
+  war_taxes: {
+    id: 'war_taxes', name: 'War Taxes',
+    title: 'A Law Is Passed — War Taxes',
+    short: 'Holdings pay higher dues in wartime',
+    summary: 'The lords and chiefs render a third again in dues to keep the peace and fill the Crown’s war-chests.',
+    effect: 'Sworn holdings pay 35% more dues to the Crown, and their loyalty frays.',
+  },
+  shrine_sanctuary: {
+    id: 'shrine_sanctuary', name: 'Shrine Sanctuary',
+    title: 'A Law Is Passed — Shrine Sanctuary',
+    short: 'Shrine grounds are safe from violence',
+    summary: 'No blade shall be drawn within the ring of the standing stones. Whoever flees to a shrine is granted peace.',
+    effect: 'No violence inside shrine grounds, and the frightened flee to shrines for refuge.',
+  },
+};
+export const LAW_ORDER = ['grain_sharing', 'exile_outlaws', 'war_taxes', 'shrine_sanctuary'];
+
 export const ROYAL_BUILDINGS = {
   farm: {
     id: 'farm', type: 'farm', name: 'Farmstead',
@@ -494,6 +526,17 @@ export class AshenSim {
     this.warbandCheckT = 0;
     this.arrows = [];
 
+    this.moot = null;
+    this.mootSeq = 0;
+    this.nextMootAt = 0;
+    this.laws = new Set();
+    this.lawHistory = [];
+    this.cases = [];
+    this.caseHistory = [];
+    this.caseSeq = 0;
+    this.accusedAt = new Map();
+    this.justiceStats = { lawsPassed: 0, casesTried: 0, fines: 0, exiles: 0, bloodPrices: 0, grainShared: 0, warTax: 0 };
+
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
       heirId: null, heirBasis: null, heirSince: null, regentId: null, crisis: null,
@@ -683,6 +726,7 @@ export class AshenSim {
       dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
       unitType: null, royalTroop: false, clanRole: null, herderOf: null,
       warbandId: null, warbandRole: null, shield: false,
+      mootId: null, exiled: false, robberies: 0,
       action: 'idle', target: null, targetPoint: null, targetKey: null, order: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
       pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
@@ -899,7 +943,7 @@ export class AshenSim {
     const free = [], fallback = [];
     for (const a of this.agents) {
       if (a.dead || a.clan !== clanId || a.age < 16) continue;
-      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf) continue;
+      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf || a.mootId) continue;
       if (a.clanRole === 'herder' && a.herderOf !== corralId) continue;
       if (a.warbandId) { fallback.push(a); continue; }
       free.push(a);
@@ -1243,9 +1287,12 @@ export class AshenSim {
   }
 
   nearestHostile(agent, maxDist) {
+    const sanctuaryLaw = this.hasLaw('shrine_sanctuary');
+    if (sanctuaryLaw && this.inSanctuary(agent)) return null;
     let best = null, bestAdult = null, bestD = maxDist * maxDist, bestAD = maxDist * maxDist;
     for (const o of this.agents) {
       if (o.dead || o === agent) continue;
+      if (sanctuaryLaw && this.inSanctuary(o)) continue;
       if (!this.isHostile(agent, o) && !(o.action === 'attack' && o.target === agent)) continue;
       const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
       if (d < bestD) { bestD = d; best = o; }
@@ -1647,6 +1694,9 @@ export class AshenSim {
     const runeNear = this.nearestRune(agent, 7) != null;
     const aggr = (agent.genome.aggression + (agent.clan === 'outlaw' ? 0.25 : 0) + (this.feuds.size ? 0.15 : 0)) * (agent.age < 16 ? 0.5 : 1);
     const marketPull = this.marketDay.active && agent.clan !== 'outlaw' ? 0.62 : 0;
+    const inSanctuary = this.hasLaw('shrine_sanctuary') && this.inSanctuary(agent);
+    const shrineRefuge = this.hasLaw('shrine_sanctuary') && !inSanctuary ? this.nearestStructure(agent, ['shrine'], 50) : null;
+    const exileNear = this.hasLaw('exile_outlaws') && agent.clan === 'outlaw' && !inSanctuary ? this.nearestClanSettlement(agent, 11) : null;
     return [
       hungry * 1.35 + (inv.food < 1 ? 0.45 : 0) + (s.food ? 0.42 : 0) + 0.14 + (agent.hunger > 70 ? 0.35 : 0), // forage
       (siteMissingGather ? 0.4 : 0) + (site && site.type === 'campfire' ? 0.3 : 0) + (missingMats ? 0.62 : 0) + (agent.greed / 100) * 0.2 + (hasSiteMats ? 0.24 : 0) + 0.1, // gather
@@ -1654,8 +1704,8 @@ export class AshenSim {
       (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0) + marketPull, // socialize
       (site ? 0.86 : 0) + (hasSiteMats ? 0.6 : 0) + (siteNeed && inv.wood + inv.stone + inv.iron + inv.clay > 0 ? 0.28 : 0) + (agent.loyalty / 100 * 0.08) + (cold > 0.35 && site ? 0.12 : 0) + (site && site.type === 'campfire' ? 0.75 : 0), // build
       craftChance * 0.82 + (hasGearMats ? 0.3 : 0) + agent.genome.curiosity * 0.2 + (nearFire ? 0.08 : 0) + 0.06, // craft
-      aggr * 0.62 + agent.dominance / 100 * 0.26 + (s.threat ? 0.45 : 0) + (agent.weapon ? 0.22 : 0) + (hungry > 0.55 ? 0.16 : 0) + (this.knows.has('tools') ? 0.1 : 0), // attack
-      agent.fear / 100 * 1.05 + (s.threat ? 0.7 : 0) + (agent.health < 38 ? 0.5 : 0) + (sick ? 0.15 : 0) + (agent.clan === 'outlaw' ? 0.06 : 0), // flee
+      aggr * 0.62 + agent.dominance / 100 * 0.26 + (s.threat ? 0.45 : 0) + (agent.weapon ? 0.22 : 0) + (hungry > 0.55 ? 0.16 : 0) + (this.knows.has('tools') ? 0.1 : 0) - (inSanctuary ? 0.9 : 0), // attack
+      agent.fear / 100 * 1.05 + (s.threat ? 0.7 : 0) + (agent.health < 38 ? 0.5 : 0) + (sick ? 0.15 : 0) + (agent.clan === 'outlaw' ? 0.06 : 0) + (shrineRefuge && (agent.fear > 18 || agent.health < 70) ? 0.55 : 0) + (exileNear ? 1.35 : 0), // flee
     ];
   }
 
@@ -1818,6 +1868,21 @@ export class AshenSim {
         break;
       }
       case 'flee': {
+        if (this.hasLaw('shrine_sanctuary')) {
+          const shrine = this.nearestStructure(agent, ['shrine'], 54);
+          if (shrine) {
+            if (this.inSanctuary(agent)) {
+              const a = agent.id * 1.7 + this.rand() * 0.3;
+              agent.targetPoint = this.clampWorld(shrine.x + Math.cos(a) * 3.0, shrine.z + Math.sin(a) * 3.0);
+              agent.sprinting = false;
+            } else {
+              const a = Math.atan2(agent.z - shrine.z, agent.x - shrine.x);
+              agent.targetPoint = this.clampWorld(shrine.x + Math.cos(a) * 3.1, shrine.z + Math.sin(a) * 3.1);
+              agent.sprinting = true;
+            }
+            break;
+          }
+        }
         const th = s.threat || this.nearestHostile(agent, 20);
         let dx = 0, dz = 0;
         if (th) { dx = agent.x - th.x; dz = agent.z - th.z; }
@@ -1891,6 +1956,7 @@ export class AshenSim {
     this.updateResources(dt);
     this.updateAnimals(dt);
     this.updateAgents(dt);
+    this.updateJustice(dt);
     this.updateHusbandry(dt);
     this.updateWarbands(dt);
     this.updateArrows(dt);
@@ -2070,6 +2136,10 @@ export class AshenSim {
       a.attackCd = Math.max(0, a.attackCd - dt);
       a.dopamine = Math.max(0, a.dopamine - dt * 0.3);
       a.fear = Math.max(0, a.fear - dt * (1.4 + a.loyalty * 0.01));
+      if (this.hasLaw('shrine_sanctuary') && this.inSanctuary(a)) {
+        a.fear = Math.max(0, a.fear - dt * 5);
+        if (a.health < a.maxHealth) a.health = Math.min(a.maxHealth, a.health + dt * 0.18);
+      }
       a.working = Math.max(0, a.working - dt);
       a.sickT = Math.max(0, a.sickT - dt);
       if (a.immune > 0) a.immune = Math.max(0, a.immune - dt);
@@ -2108,7 +2178,7 @@ export class AshenSim {
 
       // --- brain decision ---
       a.thinkTimer -= dt;
-      if (!a.warbandId) {
+      if (!a.warbandId && !a.mootId) {
         if (a.thinkTimer <= 0) {
           this.chooseAction(a);
         }
@@ -2148,12 +2218,26 @@ export class AshenSim {
       }
     }
     // Larder sharing: those who hold grain share with starving kin nearby.
-    if (a.inv.food > 8) {
+    const sharingLaw = this.hasLaw('grain_sharing');
+    if (a.inv.food > (sharingLaw ? 1.8 : 8)) {
+      const shareDist2 = sharingLaw ? 24 * 24 : 110;
+      const shareHunger = sharingLaw ? 58 : 70;
+      const shareReserve = sharingLaw ? 1.2 : 6;
+      const shareOthers = sharingLaw && a.clan !== 'outlaw';
       for (const o of this.agents) {
-        if (o.dead || o === a || o.clan !== a.clan || o.hunger < 70 || o.inv.food > 3) continue;
-        if ((o.x - a.x) ** 2 + (o.z - a.z) ** 2 > 110) continue;
-        const give = Math.min(dt * 1.8, a.inv.food - 6, 4);
-        if (give > 0) { a.inv.food -= give; o.inv.food += give; a.loyalty = Math.min(100, a.loyalty + dt * 0.05); }
+        if (o.dead || o === a) continue;
+        if (o.clan !== a.clan && !(shareOthers && o.clan !== 'outlaw')) continue;
+        if (o.hunger < shareHunger || o.inv.food > (sharingLaw ? 4 : 3)) continue;
+        if ((o.x - a.x) ** 2 + (o.z - a.z) ** 2 > shareDist2) continue;
+        const give = Math.min(dt * (sharingLaw ? 3.0 : 1.8), a.inv.food - shareReserve, 4);
+        if (give > 0) {
+          a.inv.food -= give; o.inv.food += give;
+          a.loyalty = Math.min(100, a.loyalty + dt * (sharingLaw ? 0.09 : 0.05));
+          if (sharingLaw) {
+            o.loyalty = Math.min(100, o.loyalty + dt * 0.04);
+            this.justiceStats.grainShared = (this.justiceStats.grainShared || 0) + give;
+          }
+        }
         break;
       }
     }
@@ -2235,6 +2319,16 @@ export class AshenSim {
     const speedBase = (1.55 + a.genome.height * 0.45) * (0.88 + a.health / 600);
     let speed = speedBase;
     const s = a.sensed || this.sense(a);
+    if (a.clan === 'outlaw' && !a.order && this.hasLaw('exile_outlaws') && !this.inSanctuary(a)) {
+      const settlement = this.nearestClanSettlement(a, 9.5);
+      if (settlement) {
+        const dx = a.x - settlement.x, dz = a.z - settlement.z, len = Math.hypot(dx, dz) || 1;
+        const tx = clamp(a.x + (dx / len) * 3.4, -41, 41), tz = clamp(a.z + (dz / len) * 3.4, -41, 41);
+        this.moveToward(a, tx, tz, speedBase * 1.18, dt);
+        a.action = 'flee'; a.working = 0; a.sprinting = false;
+        return;
+      }
+    }
     // drop stale targets
     if (a.target) {
       if (a.targetKey === 'agent' && (a.target.dead || a.target === a)) { a.target = null; }
@@ -2595,6 +2689,7 @@ export class AshenSim {
   }
 
   attackAgent(a, b, scale = 1) {
+    if (this.hasLaw('shrine_sanctuary') && (this.inSanctuary(a) || this.inSanctuary(b))) return;
     const w = a.weapon ? WEAPONS[a.weapon].bonus : 1;
     const base = 5.6 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
     let dmg = base * w;
@@ -2657,6 +2752,14 @@ export class AshenSim {
         this.log('A Crown Falls', `${a.name}, High King of the valley, is slain by ${killer.name}.`, 'war', true);
       } else if (deadClan && deadClan.leaderId === a.id) {
         this.log('A Chief Falls', `${a.name}, Chief of the ${deadClan.name}, is slain by ${killer.name}. The clan looks to the heir.`, 'war', true);
+      }
+      if (cause === 'slain' && !killer.warbandId && !a.warbandId) {
+        if (killer.clan === 'outlaw' && a.clan !== 'outlaw') {
+          this.accuseAgent(killer, 'banditry', { victimName: a.name, victimClan: a.clan, detail: `slew ${a.name} of the ${this.clanMap[a.clan]?.name || 'clans'}` });
+        } else if (killer.clan !== 'outlaw' && a.clan !== 'outlaw' && killer.clan !== a.clan) {
+          const severity = (this.kingId === a.id || (deadClan && deadClan.leaderId === a.id)) ? 2 : 1;
+          this.accuseAgent(killer, 'feud-kill', { victimName: a.name, victimClan: a.clan, severity, detail: `slew ${a.name} of the ${deadClan?.name || 'rival clan'}` });
+        }
       }
     }
     // starvation / cold events occasionally
@@ -2971,6 +3074,9 @@ export class AshenSim {
     if (robber.clan !== 'outlaw') {
       this.adjustRelation(c.from, robber.clan, -14);
       this.adjustRelation(c.to, robber.clan, -8);
+    } else {
+      robber.robberies = (robber.robberies || 0) + 1;
+      this.accuseAgent(robber, 'banditry', { victimName: toClan ? toClan.name : '', victimClan: c.to || null, detail: `robbed a ${fromClan ? fromClan.name : 'valley'} pack-train` });
     }
     const who = robber.clan === 'outlaw' ? `${robber.name} and the outlaws of the dark wood` : `${robber.name} of the ${robberClan ? robberClan.name : 'rival band'}`;
     const text = `${who} fall upon the ${fromClan ? fromClan.name : 'clan'} pack-train bound for the ${toClan ? toClan.name : 'next camp'}, seizing ${tradeGoodsText(stolen)}. The rest is scattered in the mud.`;
@@ -3246,7 +3352,7 @@ export class AshenSim {
       const tx = targetHold ? targetHold.x : (owner ? owner.center[0] : h.x);
       const tz = targetHold ? targetHold.z : (owner ? owner.center[1] : h.z);
       const clanId = owner ? owner.id : lord.clan;
-      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order && !a.warbandId && a.clanRole !== 'herder')
+      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order && !a.warbandId && !a.mootId && a.clanRole !== 'herder')
         .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
       const squad = pool.slice(0, Math.min(2, 1 + Math.floor((h.garrison || 3) / 4) + (restless ? 1 : 0))).map(a => a.id);
       if (!squad.length) return;
@@ -3314,7 +3420,9 @@ export class AshenSim {
       h.garrison = clamp(1 + Math.floor(h.wealth / 9) + h.fort * 2 + (h.kind === 'seat' ? 1 : 0) + chartered + Math.floor(Math.min(6, sharePop / 3)), 0, 30);
       if (this.time >= (h.nextTaxAt || 0)) {
         h.nextTaxAt = this.time + HOLDING_TAX_INTERVAL + this.rand() * 6;
-        const due = this.holdingTaxDue(h);
+        const warTax = this.hasLaw('war_taxes');
+        const baseDue = this.holdingTaxDue(h);
+        const due = baseDue * (warTax ? 1.35 : 1);
         h.lastTaxDue = due;
         if (h.fealty === 'sworn') {
           const paid = Math.min(h.wealth, due);
@@ -3323,6 +3431,10 @@ export class AshenSim {
           this.addTreasury(paid, 'tax');
           this.deliverHoldingGoods(h, 1);
           h.taxArrears = Math.max(0, h.taxArrears - 0.5);
+          if (warTax && paid > 0) {
+            if (paid > baseDue) this.justiceStats.warTax = (this.justiceStats.warTax || 0) + (paid - baseDue);
+            h.loyalty = clamp(h.loyalty - 0.6, 0, 100);
+          }
         } else {
           h.lastTaxPaid = 0;
           h.taxArrears = Math.min(999, (h.taxArrears || 0) + due);
@@ -3336,6 +3448,7 @@ export class AshenSim {
       if (h.fealty === 'refusing') target -= 4;
       if (h.fealty === 'rebellious') target -= 8;
       if (this.kingCrisis) target -= 5;
+      if (this.hasLaw('war_taxes')) target -= 4;
       target += (lord.genome.loyalty - 0.5) * 18;
       h.loyalty = clamp(h.loyalty + clamp(target - h.loyalty, -1, 1) * dt * 0.05, 0, 100);
       const ambTarget = clamp(18 + lord.genome.dominance * 30 + lord.genome.greed * 22 + h.garrison * 1.8 + (neglected ? 12 : 0) + (h.fealty === 'rebellious' ? 8 : 0), 0, 100);
@@ -3536,7 +3649,7 @@ export class AshenSim {
     const want = Math.max(1, Math.min(3, Math.floor((h.garrison || 2) * (h.charter ? 0.35 : 0.2))));
     const king = this.kingId ? this.agent(this.kingId) : null;
     const target = king && !king.dead ? { x: king.x, z: king.z } : { x: h.x, z: h.z };
-    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order && !a.warbandId && a.clanRole !== 'herder')
+    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order && !a.warbandId && !a.mootId && a.clanRole !== 'herder')
       .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
     const chosen = pool.slice(0, want).map(a => a.id);
     if (!chosen.length) return { ok: false, msg: 'No free warriors to answer the levy' };
@@ -3844,9 +3957,10 @@ export class AshenSim {
   updateRoyalEconomy(dt) {
     this.computeRoyalCaps();
     let taxRate = 0;
+    const warTaxRate = this.hasLaw('war_taxes');
     for (const h of this.holdings || []) {
       if (h.crownDomain) taxRate += (this.holdingTaxDue(h) * 0.5) / (HOLDING_TAX_INTERVAL + 3);
-      else if (h.fealty === 'sworn') taxRate += this.holdingTaxDue(h) / (HOLDING_TAX_INTERVAL + 3);
+      else if (h.fealty === 'sworn') taxRate += this.holdingTaxDue(h) * (warTaxRate ? 1.35 : 1) / (HOLDING_TAX_INTERVAL + 3);
     }
     let tollRate = 0, tradeRate = 0, buildSpeed = 1, trainSpeed = 1;
     const prod = { grain: 0, wood: 0, stone: 0, iron: 0 };
@@ -4855,7 +4969,7 @@ export class AshenSim {
     const clan = this.clanMap[clanId];
     if (!clan || clan.id === 'outlaw' || clan.hidden) return null;
     if (this.warbands.some(w => w.clan === clanId && w.state !== 'disbanded')) return null;
-    const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 16 && !a.warbandId);
+    const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 16 && !a.warbandId && !a.mootId);
     if (pool.length < 3) return null;
     let leader = opts.leaderId ? this.agent(opts.leaderId) : null;
     if (!leader || leader.dead || leader.clan !== clanId || leader.warbandId) {
@@ -5076,10 +5190,13 @@ export class AshenSim {
   }
 
   nearestWarbandFoe(a, maxDist) {
+    const sanctuaryLaw = this.hasLaw('shrine_sanctuary');
+    if (sanctuaryLaw && this.inSanctuary(a)) return null;
     let best = null, bestD = maxDist * maxDist;
     let bestSoldier = null, bestSD = maxDist * maxDist;
     for (const o of this.agents) {
       if (o.dead || o === a || o.age < 14 || o.clan === a.clan) continue;
+      if (sanctuaryLaw && this.inSanctuary(o)) continue;
       if (!this.isHostile(a, o)) continue;
       if (o.warbandId) {
         const owb = this.getWarband(o.warbandId);
@@ -5093,6 +5210,7 @@ export class AshenSim {
   }
 
   fireWarbandArrow(a, target) {
+    if (this.hasLaw('shrine_sanctuary') && (this.inSanctuary(a) || this.inSanctuary(target))) return;
     const dmg = (2.6 + a.genome.muscle * 1.2) * (target.armor > 0 ? 0.72 : 1) * (target.warbandRole === 'leader' ? 0.6 : 1);
     target.health -= dmg;
     target.fear = Math.min(100, target.fear + 12);
@@ -5540,6 +5658,628 @@ export class AshenSim {
   }
 
   // ---------------------------------------------------------------------------
+  // Moots, laws and justice
+  // ---------------------------------------------------------------------------
+
+  hasLaw(id) {
+    return !!(this.laws && this.laws.has(id));
+  }
+
+  sanctuaryShrineAt(x, z, radius = 8.5) {
+    if (!this.hasLaw('shrine_sanctuary')) return null;
+    let best = null, bd = radius * radius;
+    for (const s of this.structures) {
+      if (!s.built || s.type !== 'shrine') continue;
+      const d = (s.x - x) ** 2 + (s.z - z) ** 2;
+      if (d <= bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+
+  inSanctuary(agent, radius = 8.5) {
+    if (!agent) return false;
+    return !!this.sanctuaryShrineAt(agent.x, agent.z, radius);
+  }
+
+  nearestClanSettlement(agent, maxDist) {
+    let best = null, bestD = maxDist * maxDist;
+    for (const s of this.structures) {
+      if (!s.built || s.clan === 'outlaw') continue;
+      const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  accuseAgent(agent, kind, info = {}) {
+    if (!agent || agent.dead || !this.knows.has('law')) return null;
+    if (agent.clan === 'outlaw') kind = 'banditry';
+    if (kind !== 'banditry' && kind !== 'feud-kill') kind = 'feud-kill';
+    if (this.cases.some(c => c.accusedId === agent.id)) return null;
+    const last = this.accusedAt.get(agent.id) || -999;
+    if (this.time - last < 18) return null;
+    if (this.cases.length >= 8) return null;
+    const c = {
+      id: ++this.caseSeq, accusedId: agent.id, accusedName: agent.name, accusedClan: agent.clan,
+      kind, victimName: info.victimName || '', victimClan: info.victimClan || null,
+      detail: info.detail || '', severity: info.severity || 1,
+      createdAt: this.time, status: 'pending', verdict: null, judgeId: null, resolvedAt: 0,
+    };
+    this.cases.push(c);
+    this.accusedAt.set(agent.id, this.time);
+    if (!this.moot && this.knows.has('law')) {
+      const when = this.time + 4;
+      this.nextMootAt = this.nextMootAt > 0 ? Math.min(this.nextMootAt, when) : when;
+    }
+    return c;
+  }
+
+  pickMootSite() {
+    const built = this.structures.filter(s => s.built && s.clan !== 'outlaw' && (s.type === 'keep' || s.type === 'workshop' || s.type === 'shrine'));
+    if (built.length) {
+      const king = this.kingId ? this.agent(this.kingId) : null;
+      const kingClan = king && !king.dead ? king.clan : null;
+      const rank = s => (s.type === 'keep' ? 0 : s.type === 'workshop' ? 1 : 2) * 2 + (kingClan && s.clan === kingClan ? 0 : 1);
+      built.sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+      const st = built[0];
+      const clanName = this.clanMap[st.clan]?.name || (st.clan === 'crown' ? 'Crown' : 'Clan');
+      const name = st.type === 'keep' ? `${clanName} Keep` : st.type === 'workshop' ? `${clanName} Workshop` : `${clanName} Standing Stones`;
+      return { kind: 'structure', id: st.id, type: st.type, x: st.x, z: st.z, name };
+    }
+    if (this.runestones && this.runestones.length) {
+      let best = null, bd = Infinity;
+      for (const r of this.runestones) {
+        const d = r.x * r.x + r.z * r.z;
+        if (d < bd) { bd = d; best = r; }
+      }
+      if (best) return { kind: 'runestone', id: best.id, type: 'runestone', x: best.x, z: best.z, name: 'The Standing Stones' };
+    }
+    return null;
+  }
+
+  findMootCircleSpot(site) {
+    const baseR = (site.kind === 'structure' ? (STRUCTURES[site.type]?.radius || 2.5) : 0.9) + 3.6;
+    for (let i = 0; i < 36; i++) {
+      const ang = i * 2.39996 + (site.id || 0) * 0.37;
+      const rad = baseR + (i % 3) * 0.7;
+      const x = clamp(site.x + Math.cos(ang) * rad, -39, 39);
+      const z = clamp(site.z + Math.sin(ang) * rad, -39, 39);
+      if (isWater(x, z) || heightAt(x, z) < 0.35) continue;
+      let ok = true;
+      for (const s of this.structures) {
+        if (Math.hypot(s.x - x, s.z - z) < (STRUCTURES[s.type]?.radius || 2.2) + 2.5) { ok = false; break; }
+      }
+      if (!ok) continue;
+      for (const r of this.resources) {
+        if ((r.kind === 'runestone' || r.kind === 'tree' || r.kind === 'stone' || r.kind === 'iron' || r.kind === 'clay') && Math.hypot(r.x - x, r.z - z) < (r.kind === 'runestone' ? 3.0 : 1.6)) { ok = false; break; }
+      }
+      if (!ok) continue;
+      return { x, z };
+    }
+    return { x: clamp(site.x + 4.6, -39, 39), z: clamp(site.z + 2.2, -39, 39) };
+  }
+
+  pickMootElders(exclude) {
+    const pool = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 30 && !a.warbandId && !a.mootId && !a.royalTroop && !exclude.has(a.id));
+    pool.sort((a, b) => (b.age - a.age) || (b.dominance - a.dominance) || (a.id - b.id));
+    const out = [];
+    const usedClans = new Set();
+    for (const a of pool) {
+      if (out.length >= 2) break;
+      if (usedClans.has(a.clan)) continue;
+      usedClans.add(a.clan); out.push(a);
+    }
+    for (const a of pool) {
+      if (out.length >= 2) break;
+      if (!out.includes(a)) out.push(a);
+    }
+    if (out.length < 2) {
+      const fallback = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 20 && !a.warbandId && !a.mootId && !a.royalTroop && !exclude.has(a.id) && !out.includes(a))
+        .sort((a, b) => (b.age - a.age) || (b.dominance - a.dominance) || (a.id - b.id));
+      for (const a of fallback) { if (out.length >= 2) break; out.push(a); }
+    }
+    return out;
+  }
+
+  pickMootCouncil() {
+    const list = [];
+    const seen = new Set();
+    const add = (a, role) => {
+      if (!a || a.dead || a.clan === 'outlaw' || a.warbandId || a.mootId || seen.has(a.id)) return;
+      seen.add(a.id); list.push({ id: a.id, role });
+    };
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    if (king && !king.dead) add(king, 'king');
+    for (const c of this.clans) {
+      if (c.id === 'outlaw' || c.hidden || c.pop <= 0) continue;
+      const l = c.leaderId ? this.agent(c.leaderId) : null;
+      if (l && !l.dead) add(l, 'chief');
+    }
+    for (const e of this.pickMootElders(seen)) add(e, 'elder');
+    if (list.length < 2) {
+      const extra = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 16 && !a.warbandId && !a.mootId && !seen.has(a.id))
+        .sort((a, b) => (b.dominance - a.dominance) || (a.id - b.id));
+      for (const a of extra) { if (list.length >= 2) break; add(a, 'elder'); }
+    }
+    return list;
+  }
+
+  pickMootLeader(council) {
+    const agents = council.map(p => this.agent(p.id)).filter(a => a && !a.dead);
+    const king = this.kingId ? agents.find(a => a.id === this.kingId) : null;
+    if (king) return king;
+    const chiefs = agents.filter(a => {
+      const cl = this.clanMap[a.clan];
+      return cl && cl.leaderId === a.id;
+    });
+    chiefs.sort((a, b) => (b.age + b.dominance * 0.05) - (a.age + a.dominance * 0.05));
+    if (chiefs.length) return chiefs[0];
+    return agents.slice().sort((a, b) => (b.age - a.age) || (b.dominance - a.dominance))[0] || null;
+  }
+
+  chooseLawProposal() {
+    const remaining = LAW_ORDER.filter(id => !this.hasLaw(id));
+    if (!remaining.length) return null;
+    let pop = 0, hunger = 0;
+    for (const a of this.agents) { if (!a.dead) { pop++; hunger += a.hunger; } }
+    const avgHunger = pop ? hunger / pop : 0;
+    const outlaws = this.agents.filter(a => !a.dead && a.clan === 'outlaw').length;
+    const shrine = this.structures.some(s => s.built && s.type === 'shrine');
+    const war = this.feuds.size > 0 || (this.warbands && this.warbands.length > 0);
+    const score = {
+      grain_sharing: 2 + (this.famineActive ? 6 : 0) + (avgHunger > 48 ? 3 : 0),
+      exile_outlaws: 2 + (outlaws > 0 ? 6 : 0),
+      war_taxes: 2 + (war ? 5 : 0),
+      shrine_sanctuary: 2 + (shrine ? 4 : 0),
+    };
+    remaining.sort((a, b) => score[b] - score[a] || LAW_ORDER.indexOf(a) - LAW_ORDER.indexOf(b));
+    const top = score[remaining[0]];
+    const tied = remaining.filter(id => score[id] === top);
+    return tied[Math.floor(this.rand() * tied.length)] || tied[0];
+  }
+
+  startMoot() {
+    if (this.moot) return null;
+    const site = this.pickMootSite();
+    if (!site) return null;
+    const council = this.pickMootCouncil();
+    if (council.length < 2) return null;
+    const spot = this.findMootCircleSpot(site);
+    const participants = council.map(p => ({ ...p }));
+    const seen = new Set(participants.map(p => p.id));
+    const trialIds = [];
+    const pending = this.cases.filter(c => {
+      const a = this.agent(c.accusedId);
+      return a && !a.dead && !a.warbandId && !a.mootId;
+    }).sort((a, b) => a.createdAt - b.createdAt);
+    for (const c of pending) {
+      if (trialIds.length >= 2) break;
+      trialIds.push(c.id);
+      if (!seen.has(c.accusedId)) {
+        seen.add(c.accusedId);
+        participants.push({ id: c.accusedId, role: 'accused', caseId: c.id });
+      }
+    }
+    const councilCount = participants.filter(p => p.role !== 'accused').length;
+    let ci = 0;
+    for (const p of participants) {
+      if (p.role === 'accused') {
+        const ang = Math.PI * 0.25 + (p.caseId % 3) * 0.7;
+        p.slotX = clamp(spot.x + Math.cos(ang) * 1.2, -41, 41);
+        p.slotZ = clamp(spot.z + Math.sin(ang) * 1.2, -41, 41);
+      } else {
+        const ang = (ci / Math.max(1, councilCount)) * Math.PI * 2 + 0.4;
+        p.slotX = clamp(spot.x + Math.cos(ang) * 3.15, -41, 41);
+        p.slotZ = clamp(spot.z + Math.sin(ang) * 3.15, -41, 41);
+        ci++;
+      }
+    }
+    const leader = this.pickMootLeader(council);
+    const speechQueue = [];
+    if (leader) speechQueue.push(leader.id);
+    for (const p of council) {
+      if (speechQueue.length >= 3) break;
+      if (!speechQueue.includes(p.id)) speechQueue.push(p.id);
+    }
+    const lawId = this.chooseLawProposal();
+    const moot = {
+      id: ++this.mootSeq, active: true, phase: 'gather', startedAt: this.time,
+      phaseStart: this.time, phaseUntil: this.time + 14,
+      siteKind: site.kind, siteId: site.id, siteType: site.type, siteName: site.name,
+      siteX: site.x, siteZ: site.z, x: spot.x, z: spot.z,
+      judgeId: leader ? leader.id : (council[0] ? council[0].id : null),
+      speakerId: null, lawId, caseIds: trialIds, currentCaseId: null, caseJudgeId: null,
+      participants, councilIds: council.map(p => p.id), speechQueue, speechIndex: 0,
+      closedAt: 0,
+    };
+    for (const p of participants) {
+      const a = this.agent(p.id);
+      if (!a || a.dead) continue;
+      a.mootId = moot.id;
+      a.action = 'moot'; a.lastChoice = -1;
+      a.target = null; a.targetKey = null; a.targetPoint = null;
+      a.working = 0; a.sprinting = false; a.thinkTimer = 999;
+    }
+    this.moot = moot;
+    this.nextMootAt = 0;
+    return moot;
+  }
+
+  beginMootSpeeches(moot) {
+    moot.phase = 'speak';
+    const alive = (moot.speechQueue || []).filter(id => {
+      const a = this.agent(id);
+      return a && !a.dead && a.mootId === moot.id;
+    });
+    const arrived = alive.filter(id => {
+      const p = moot.participants.find(x => x.id === id);
+      const a = this.agent(id);
+      return !!(p && a && Math.hypot(a.x - p.slotX, a.z - p.slotZ) <= 1.6);
+    });
+    let queue = arrived.length ? arrived : alive;
+    if (!queue.length) {
+      queue = moot.participants.map(p => p.id).filter(id => {
+        const a = this.agent(id);
+        return a && !a.dead && a.mootId === moot.id;
+      });
+    }
+    moot.speechQueue = queue;
+    moot.speechIndex = 0;
+    moot.speakerId = moot.speechQueue[0] || null;
+    moot.phaseUntil = this.time + 2.1;
+  }
+
+  startMootCase(moot) {
+    moot.currentCaseId = null;
+    while (moot.caseIds && moot.caseIds.length) {
+      const id = moot.caseIds.shift();
+      const c = this.cases.find(x => x.id === id && x.status === 'pending');
+      if (!c) continue;
+      const accused = this.agent(c.accusedId);
+      if (!accused || accused.dead) { this.dropCase(c); continue; }
+      moot.currentCaseId = c.id;
+      const judge = this.pickCaseJudge(moot, accused);
+      moot.caseJudgeId = judge ? judge.id : moot.judgeId;
+      moot.speakerId = moot.caseJudgeId;
+      moot.phase = 'judge';
+      moot.phaseUntil = this.time + 3.0;
+      return true;
+    }
+    moot.phase = 'closing'; moot.speakerId = null; moot.phaseUntil = this.time + 1.3;
+    return false;
+  }
+
+  resolveMootCase(moot) {
+    const c = this.cases.find(x => x.id === moot.currentCaseId && x.status === 'pending');
+    moot.currentCaseId = null;
+    if (c) {
+      const accused = this.agent(c.accusedId);
+      if (!accused || accused.dead) this.dropCase(c);
+      else {
+        const judge = this.agent(moot.caseJudgeId) || this.agent(moot.judgeId);
+        this.applyVerdict(c, judge, moot);
+      }
+    }
+    this.startMootCase(moot);
+  }
+
+  updateMoot(dt) {
+    const moot = this.moot;
+    if (!moot || !moot.active) { this.moot = null; return; }
+    let councilAlive = 0;
+    for (const p of moot.participants) {
+      const a = this.agent(p.id);
+      if (!a || a.dead) continue;
+      if (a.mootId !== moot.id) a.mootId = moot.id;
+      if (moot.councilIds.includes(p.id)) councilAlive++;
+      const dx = p.slotX - a.x, dz = p.slotZ - a.z, d = Math.hypot(dx, dz);
+      if (d > 0.85) {
+        this.moveToward(a, p.slotX, p.slotZ, 2.2, dt);
+        a.action = 'moot'; a.working = 0.35;
+      } else {
+        a.moving = false; a.walkSpeed = 0;
+        a.action = 'moot'; a.working = 0.45;
+        a.facing = Math.atan2(moot.x - a.x, moot.z - a.z);
+      }
+      a.thinkTimer = 0.5;
+    }
+    if (councilAlive < 1) { this.endMoot(); return; }
+    const now = this.time;
+    if (moot.phase === 'gather') {
+      const allArrived = moot.participants.every(p => {
+        const a = this.agent(p.id);
+        return !a || a.dead || Math.hypot(a.x - p.slotX, a.z - p.slotZ) <= 1.2;
+      });
+      if (allArrived || now >= moot.phaseUntil) this.beginMootSpeeches(moot);
+    } else if (moot.phase === 'speak') {
+      if (now >= moot.phaseUntil) {
+        moot.speechIndex++;
+        if (moot.speechIndex < moot.speechQueue.length) {
+          moot.speakerId = moot.speechQueue[moot.speechIndex];
+          moot.phaseUntil = now + 2.1;
+        } else {
+          moot.speakerId = null;
+          if (moot.lawId && !this.hasLaw(moot.lawId)) this.enactLaw(moot.lawId, moot);
+          this.startMootCase(moot);
+        }
+      }
+    } else if (moot.phase === 'judge') {
+      if (now >= moot.phaseUntil) this.resolveMootCase(moot);
+    } else if (moot.phase === 'closing') {
+      if (now >= moot.phaseUntil) this.endMoot();
+    }
+  }
+
+  updateJustice(dt) {
+    void dt;
+    if (this.moot) { this.updateMoot(dt); return; }
+    if (!this.knows.has('law')) { this.nextMootAt = 0; return; }
+    if (this.cases.length) {
+      this.cases = this.cases.filter(c => {
+        const a = this.agent(c.accusedId);
+        return a && !a.dead;
+      });
+    }
+    if (!this.nextMootAt || this.nextMootAt <= 0) this.nextMootAt = this.time + 18 + this.rand() * 10;
+    const ready = this.cases.some(c => {
+      const a = this.agent(c.accusedId);
+      return a && !a.dead && !a.warbandId && !a.mootId;
+    });
+    if (ready) this.nextMootAt = Math.min(this.nextMootAt, this.time + 5);
+    if (this.time >= this.nextMootAt) {
+      if (!this.startMoot()) this.nextMootAt = this.time + 7 + this.rand() * 4;
+    }
+  }
+
+  endMoot() {
+    const moot = this.moot;
+    if (!moot) return;
+    for (const p of moot.participants) {
+      const a = this.agent(p.id);
+      if (a && a.mootId === moot.id) {
+        a.mootId = null;
+        a.action = a.dead ? 'dead' : 'idle';
+        a.working = 0; a.moving = false; a.walkSpeed = 0;
+        a.target = null; a.targetKey = null; a.targetPoint = null;
+        a.thinkTimer = 0.15 + this.rand() * 0.35;
+      }
+    }
+    for (const a of this.agents) if (a.mootId === moot.id) a.mootId = null;
+    moot.active = false; moot.phase = 'ended'; moot.closedAt = this.time; moot.speakerId = null;
+    this.moot = null;
+    const pendingCase = this.cases.length > 0;
+    const pendingLaw = LAW_ORDER.some(id => !this.hasLaw(id));
+    this.nextMootAt = this.time + (pendingCase ? 22 + this.rand() * 8 : pendingLaw ? 40 + this.rand() * 18 : 85 + this.rand() * 35);
+  }
+
+  enactLaw(lawId, moot) {
+    const law = LAWS[lawId];
+    if (!law) return;
+    this.laws.add(lawId);
+    this.lawHistory.unshift({ id: lawId, name: law.name, time: this.time, day: this.day, year: this.year, siteName: moot.siteName, title: law.title });
+    if (this.lawHistory.length > 12) this.lawHistory.length = 12;
+    this.justiceStats.lawsPassed++;
+    const judge = moot.judgeId ? this.agent(moot.judgeId) : null;
+    const judgeName = judge && !judge.dead ? judge.name : 'The moot';
+    this.log(law.title, `At ${moot.siteName}, before the chiefs, elders and gathered kin, ${judgeName} proclaims the law of ${law.name}: ${law.summary} ${law.effect}`, 'law', true);
+  }
+
+  pickCaseJudge(moot, accused) {
+    const council = moot.councilIds || [];
+    const ids = [];
+    if (this.kingId != null && council.includes(this.kingId)) ids.push(this.kingId);
+    for (const id of council) if (!ids.includes(id)) ids.push(id);
+    for (const id of ids) {
+      const a = this.agent(id);
+      if (!a || a.dead || a.id === accused.id) continue;
+      if (a.id === this.kingId) return a;
+      const cl = this.clanMap[a.clan];
+      if (cl && cl.leaderId === a.id) return a;
+    }
+    for (const id of council) {
+      const a = this.agent(id);
+      if (a && !a.dead && a.id !== accused.id) return a;
+    }
+    return null;
+  }
+
+  decideVerdict(c, judge, accused) {
+    const isBandit = c.kind === 'banditry' || accused.clan === 'outlaw';
+    const canPay = this.canAccusedPay(accused, 1.5);
+    const cl = this.clanMap[accused.clan];
+    const ruler = accused.id === this.kingId || !!(cl && cl.leaderId === accused.id);
+    const priors = this.caseHistory.filter(x => x.accusedId === accused.id).length;
+    const severity = c.severity || 1;
+    const agg = judge ? judge.genome.aggression : 0.5;
+    const roll = this.rand();
+    if (isBandit) {
+      if (this.hasLaw('exile_outlaws') || priors > 0 || agg > 0.58) return 'exile';
+      if (canPay) return roll < 0.55 ? 'blood price' : 'fine';
+      return agg < 0.4 ? 'fine' : 'exile';
+    }
+    if (ruler) {
+      if (!canPay) return 'fine';
+      return severity >= 2 || roll < 0.5 ? 'blood price' : 'fine';
+    }
+    if (!canPay) return severity >= 2 || agg > 0.55 ? 'exile' : 'fine';
+    if (priors > 0 || severity >= 2) return roll < 0.65 ? 'blood price' : 'exile';
+    if (agg > 0.62) return roll < 0.55 ? 'blood price' : 'fine';
+    return roll < 0.5 ? 'blood price' : roll < 0.75 ? 'fine' : 'exile';
+  }
+
+  canAccusedPay(accused, need = 1.5) {
+    let total = (accused.inv.food || 0) + (accused.inv.hide || 0) * 1.5;
+    if (accused.clan && accused.clan !== 'outlaw') {
+      for (const a of this.agents) {
+        if (a.dead || a.clan !== accused.clan || a === accused) continue;
+        total += Math.max(0, (a.inv.food || 0) - 0.4) + Math.max(0, a.inv.hide || 0) * 1.5;
+      }
+      const h = this.holdings.find(x => x.ownerClan === accused.clan);
+      if (h) total += Math.max(0, h.wealth) * 0.35;
+    }
+    return total >= need;
+  }
+
+  takeFromAccused(accused, cost) {
+    const paid = { food: 0, hide: 0, coin: 0 };
+    for (const g of ['food', 'hide']) {
+      let rem = cost[g] || 0;
+      if (rem <= 0) continue;
+      const own = Math.min(rem, Math.max(0, accused.inv[g] || 0));
+      accused.inv[g] = Math.max(0, (accused.inv[g] || 0) - own);
+      paid[g] += own; rem -= own;
+      if (rem > 0.01 && accused.clan && accused.clan !== 'outlaw') {
+        const allies = this.agents.filter(a => !a.dead && a.clan === accused.clan && a !== accused && (a.inv[g] || 0) > 0.4)
+          .sort((a, b) => (b.inv[g] || 0) - (a.inv[g] || 0));
+        for (const a of allies) {
+          if (rem <= 0.01) break;
+          const avail = Math.max(0, (a.inv[g] || 0) - 0.4);
+          const t = Math.min(avail, rem);
+          a.inv[g] -= t; paid[g] += t; rem -= t;
+        }
+      }
+    }
+    const shortF = Math.max(0, (cost.food || 0) - paid.food);
+    const shortH = Math.max(0, (cost.hide || 0) - paid.hide);
+    if (shortF + shortH > 0.05 && accused.clan && accused.clan !== 'outlaw') {
+      const h = this.holdings.find(x => x.ownerClan === accused.clan);
+      if (h) {
+        const cover = Math.min(Math.max(0, h.wealth), shortF * 1.4 + shortH * 3.0);
+        h.wealth = Math.max(0, h.wealth - cover); paid.coin += cover;
+      }
+    }
+    return paid;
+  }
+
+  describeGoods(paid) {
+    const parts = [];
+    if ((paid.food || 0) >= 0.05) parts.push(`${Math.round(paid.food)} grain`);
+    if ((paid.hide || 0) >= 0.05) parts.push(`${Math.round(paid.hide)} hide${Math.round(paid.hide) === 1 ? '' : 's'}`);
+    if ((paid.coin || 0) >= 0.05) parts.push(`${Math.round(paid.coin)} coin of silver`);
+    return parts.length ? parts.join(' and ') : 'what little they carry';
+  }
+
+  dropCase(c) {
+    const idx = this.cases.indexOf(c);
+    if (idx >= 0) this.cases.splice(idx, 1);
+    c.status = 'dropped';
+  }
+
+  applyVerdict(c, judge, moot) {
+    const idx = this.cases.indexOf(c);
+    if (idx >= 0) this.cases.splice(idx, 1);
+    const accused = this.agent(c.accusedId);
+    if (!accused || accused.dead) { c.status = 'dropped'; return; }
+    const verdict = this.decideVerdict(c, judge, accused);
+    c.verdict = verdict; c.status = 'resolved'; c.resolvedAt = this.time; c.judgeId = judge ? judge.id : null;
+    const judgeName = judge && !judge.dead ? judge.name : 'the moot';
+    const siteName = moot ? moot.siteName : 'the moot';
+    const isBandit = c.kind === 'banditry' || accused.clan === 'outlaw';
+    this.justiceStats.casesTried++;
+    let title = '', text = '';
+    if (verdict === 'fine') {
+      const paid = this.takeFromAccused(accused, { food: isBandit ? 2 : 3, hide: 1 });
+      if (judge && !judge.dead) { judge.inv.food += paid.food; judge.inv.hide += paid.hide; }
+      else this.addTreasury(Math.max(1, (paid.coin || 0) + paid.food * 0.8), 'toll');
+      if (paid.coin > 0.05 && judge && !judge.dead) this.addTreasury(paid.coin, 'toll');
+      this.justiceStats.fines++;
+      title = 'The Moot Imposes a Fine';
+      text = `At ${siteName}, ${judgeName} fines ${accused.name} for ${isBandit ? 'banditry' : `the killing of ${c.victimName || 'a rival'}`}. The court takes ${this.describeGoods(paid)}; the matter is settled and ${accused.name} keeps their place in the clan.`;
+    } else if (verdict === 'blood price') {
+      const paid = this.takeFromAccused(accused, { food: 4, hide: 1 });
+      const vclanId = c.victimClan && c.victimClan !== 'outlaw' && this.clanMap[c.victimClan] && this.clanMap[c.victimClan].pop > 0 ? c.victimClan : null;
+      if (vclanId) this.giveGoodToClan(vclanId, { food: paid.food, hide: paid.hide });
+      else if (judge && !judge.dead) { judge.inv.food += paid.food; judge.inv.hide += paid.hide; }
+      if (paid.coin > 0.05) this.addTreasury(paid.coin, 'toll');
+      if (accused.clan !== 'outlaw' && vclanId && accused.clan !== vclanId) this.setFeud(accused.clan, vclanId, false);
+      this.justiceStats.bloodPrices++;
+      title = 'The Moot Sets a Blood Price';
+      const vname = vclanId ? this.clanMap[vclanId].name : 'the court';
+      text = `At ${siteName}, ${judgeName} sets a blood price for the killing of ${c.victimName || 'the dead'}. ${accused.name} pays ${this.describeGoods(paid)} to the ${vname}; the debt is answered and the feud is laid down.`;
+    } else {
+      title = 'The Moot Pronounces Exile';
+      this.justiceStats.exiles++;
+      if (accused.clan === 'outlaw') {
+        text = `At ${siteName}, ${judgeName} pronounces exile upon ${accused.name} for ${isBandit ? 'banditry and robbery' : `the killing of ${c.victimName || 'a rival'}`}. Stripped of hearth and kin, the outlaw is driven beyond the valley’s bounds.`;
+        this.banishAgent(accused);
+      } else {
+        for (const h of this.holdings) if (h.lordId === accused.id) { h.lordId = null; h.fealty = 'sworn'; }
+        if (accused.clanRole === 'herder') { accused.clanRole = null; accused.herderOf = null; }
+        const oldClan = this.clanMap[accused.clan];
+        let wasLeader = false;
+        if (oldClan && oldClan.leaderId === accused.id) {
+          wasLeader = true;
+          oldClan.leaderId = null; oldClan.regentId = null; oldClan.heirId = null; oldClan.crisis = null;
+        }
+        if (this.kingId === accused.id) this.kingId = null;
+        accused.clan = 'outlaw'; accused.loyalty = 18; accused.title = ''; accused.outlawT = 0;
+        if (wasLeader) this.assignChiefs(true, oldClan.id);
+        this.refreshTitles();
+        text = `At ${siteName}, ${judgeName} pronounces exile upon ${accused.name} for the killing of ${c.victimName || 'a rival'}. Their name is struck from the ${oldClan ? oldClan.name : 'clan'} rolls; they are driven into the wild as an outlaw.`;
+      }
+    }
+    this.caseHistory.unshift({
+      id: c.id, accusedId: c.accusedId, accusedName: accused.name, kind: c.kind, victimName: c.victimName || '',
+      verdict, verdictLabel: verdict === 'blood price' ? 'Blood Price' : verdict === 'fine' ? 'Fine' : 'Exile',
+      judgeName, title, text, time: this.time, siteName,
+    });
+    if (this.caseHistory.length > 12) this.caseHistory.length = 12;
+    this.log(title, text, 'justice', true);
+  }
+
+  banishAgent(agent) {
+    if (!agent || agent.dead) return;
+    if (agent.warbandId) {
+      const wb = this.getWarband(agent.warbandId);
+      if (wb) {
+        wb.members = wb.members.filter(id => id !== agent.id);
+        wb.casualties = (wb.casualties || 0) + 1;
+        if (!wb.members.length) this.removeWarband(wb, 'wiped');
+      }
+      agent.warbandId = null;
+    }
+    agent.mootId = null;
+    for (const h of this.holdings) if (h.lordId === agent.id) { h.lordId = null; h.fealty = 'sworn'; }
+    if (agent.clanRole === 'herder') { agent.clanRole = null; agent.herderOf = null; }
+    agent.dead = true; agent.exiled = true; agent.deathCause = 'exiled'; agent.health = 0; agent.diedAt = this.time;
+    agent.action = 'dead'; agent.title = ''; agent.target = null; agent.targetKey = null; agent.targetPoint = null; agent.moving = false;
+    this.refreshTitles();
+  }
+
+  lawsReport() {
+    const active = LAW_ORDER.filter(id => this.hasLaw(id)).map(id => {
+      const law = LAWS[id];
+      const rec = this.lawHistory.find(x => x.id === id);
+      return { id, name: law.name, short: law.short, effect: law.effect, since: rec ? rec.time : 0, siteName: rec ? rec.siteName : '' };
+    });
+    const site = this.pickMootSite();
+    const moot = this.moot ? {
+      active: true, phase: this.moot.phase, x: this.moot.x, z: this.moot.z,
+      siteName: this.moot.siteName,
+      lawId: this.moot.lawId || null,
+      lawName: this.moot.lawId && LAWS[this.moot.lawId] ? LAWS[this.moot.lawId].name : '',
+      speakerName: this.moot.speakerId && this.agent(this.moot.speakerId) ? this.agent(this.moot.speakerId).name : '',
+      judgeName: this.moot.judgeId && this.agent(this.moot.judgeId) ? this.agent(this.moot.judgeId).name : '',
+      attendees: this.moot.participants.length,
+      cases: this.moot.caseIds ? this.moot.caseIds.slice() : [],
+    } : null;
+    const pendingCases = this.cases.map(c => ({
+      id: c.id, accusedName: c.accusedName, kind: c.kind,
+      kindLabel: c.kind === 'banditry' ? 'Banditry' : 'Feud-killing',
+      victimName: c.victimName || '', detail: c.detail || '', age: Math.max(0, this.time - c.createdAt),
+    }));
+    const recentVerdicts = this.caseHistory.slice(0, 4).map(v => ({ id: v.id, accusedName: v.accusedName, verdict: v.verdict, verdictLabel: v.verdictLabel, judgeName: v.judgeName, victimName: v.victimName, time: v.time }));
+    const knowsLaw = this.knows.has('law');
+    return {
+      knowsLaw, canMoot: !!site, siteName: site ? site.name : null,
+      moot, nextMootIn: !knowsLaw ? null : moot ? 0 : Math.max(0, (this.nextMootAt || (this.time + 18)) - this.time),
+      laws: active,
+      allLaws: LAW_ORDER.map(id => ({ id, name: LAWS[id].name, active: this.hasLaw(id) })),
+      pendingCases, recentVerdicts, stats: { ...this.justiceStats },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // Crown Campaign: starting century & ruler, objectives, events & outcome
   // ---------------------------------------------------------------------------
 
@@ -5629,6 +6369,15 @@ export class AshenSim {
     this.knows = new Set(century.techs);
     this.knowledge.clear();
     this.eraInfo();
+    this.moot = null;
+    this.nextMootAt = 0;
+    this.laws = new Set();
+    this.lawHistory = [];
+    this.cases = [];
+    this.caseHistory = [];
+    this.accusedAt = new Map();
+    this.justiceStats = { lawsPassed: 0, casesTried: 0, fines: 0, exiles: 0, bloodPrices: 0, grainShared: 0, warTax: 0 };
+    for (const a of this.agents) { if (a.mootId) a.mootId = null; }
     this.treasury = century.treasury;
     this.stock = { ...century.stock };
     this.royalBuildQueue = [];

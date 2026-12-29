@@ -47,7 +47,7 @@ canvas#stage:active{cursor:grabbing}
 .panel-head{display:flex;align-items:center;justify-content:space-between;padding:11px 14px 9px;border-bottom:1px solid var(--line-soft);font-family:var(--display);font-size:10px;font-weight:600;letter-spacing:.18em;color:var(--gold-bright);background:linear-gradient(180deg,rgba(201,162,92,.1),rgba(201,162,92,.02))}
 .collapse-btn{width:22px;height:22px;border-radius:6px;color:var(--bone-dim);font-family:var(--mono);font-size:14px;line-height:1;display:grid;place-items:center;border:1px solid var(--line-soft);transition:color .2s,background .2s}
 .collapse-btn:hover{color:var(--bone);background:rgba(201,162,92,.15)}
-.panel.collapsed .era-block,.panel.collapsed .stat-grid,.panel.collapsed .clan-list,.panel.collapsed .trade-ledger,.panel.collapsed .holdings-panel,.panel.collapsed .economy-panel,.panel.collapsed .omen-line,.panel.collapsed .chronicle-list{display:none}
+.panel.collapsed .era-block,.panel.collapsed .stat-grid,.panel.collapsed .clan-list,.panel.collapsed .trade-ledger,.panel.collapsed .holdings-panel,.panel.collapsed .economy-panel,.panel.collapsed .warbands-panel,.panel.collapsed .laws-panel,.panel.collapsed .omen-line,.panel.collapsed .chronicle-list{display:none}
 .panel.collapsed{max-height:42px;width:auto;min-width:136px;background:rgba(11,14,20,.78)}
 .panel.collapsed .panel-head{border-bottom:0;padding:11px 12px 10px 14px;gap:16px}
 
@@ -314,7 +314,7 @@ canvas#stage:active{cursor:grabbing}
 /* ---------- Feudal holdings & fealty ---------- */
 .realm-panel{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .realm-panel.collapsed{overflow:hidden}
-.realm-panel .clan-list,.realm-panel .trade-ledger,.realm-panel .holdings-panel{flex:none;max-height:none;min-height:0;overflow:visible}
+.realm-panel .clan-list,.realm-panel .trade-ledger,.realm-panel .holdings-panel,.realm-panel .warbands-panel,.realm-panel .laws-panel{flex:none;max-height:none;min-height:0;overflow:visible}
 .holdings-panel{flex:0 1 auto;min-height:64px;max-height:220px;overflow-y:auto;scrollbar-width:thin;border-bottom:1px solid var(--line-soft);background:rgba(7,10,15,.18)}
 .holdings-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:9px 14px 5px}
 .holdings-title{min-width:0}
@@ -369,7 +369,7 @@ canvas#stage:active{cursor:grabbing}
 .hold-tax button:disabled{opacity:.4}
 @media (max-width:780px){
   body.show-realm .realm-panel{display:block;max-height:62dvh;overflow-y:auto;scrollbar-width:thin}
-  body.show-realm .realm-panel .clan-list,body.show-realm .realm-panel .trade-ledger,body.show-realm .realm-panel .holdings-panel{max-height:none;overflow:visible;min-height:0;flex:none}
+  body.show-realm .realm-panel .clan-list,body.show-realm .realm-panel .trade-ledger,body.show-realm .realm-panel .holdings-panel,body.show-realm .realm-panel .warbands-panel,body.show-realm .realm-panel .laws-panel{max-height:none;overflow:visible;min-height:0;flex:none}
   .holding-actions{gap:3px}
   .hold-btn{height:26px}
   .hold-select{height:26px}
@@ -592,6 +592,32 @@ canvas#stage:active{cursor:grabbing}
   .wb-btn,.wb-select{height:27px}
   .wb-state{max-width:150px}
 }
+
+/* ---------- Moots, laws & justice ---------- */
+.realm-panel .laws-panel{flex:none;max-height:none;overflow:visible}
+.laws-panel{padding:9px 14px 10px;border-bottom:1px solid var(--line-soft);background:linear-gradient(180deg,rgba(201,162,92,.055),rgba(7,10,15,.18))}
+.law-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px}
+.law-status{font-family:var(--mono);font-size:6px;letter-spacing:.03em;color:var(--muted);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62%}
+.law-list{display:flex;flex-direction:column;gap:4px}
+.law-chip{display:flex;flex-direction:column;gap:1px;padding:5px 7px;border-left:2px solid rgba(201,162,92,.65);background:rgba(201,162,92,.07);border-radius:0 6px 6px 0}
+.law-chip strong{font-family:var(--display);font-size:8.5px;font-weight:600;letter-spacing:.04em;color:var(--gold-bright)}
+.law-chip span{font-family:var(--mono);font-size:6px;line-height:1.45;color:var(--bone-dim)}
+.law-empty{font-family:var(--mono);font-size:6.2px;line-height:1.5;color:var(--bone-dim);padding:3px 0}
+.law-empty.muted{color:var(--muted)}
+.law-sub{display:flex;align-items:center;justify-content:space-between;margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,.05);font-family:var(--mono);font-size:5.8px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.law-case-count{color:#f1cc8b}
+.law-cases,.law-verdicts{display:flex;flex-direction:column;gap:2px;margin-top:3px}
+.law-case,.law-verdict{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;font-family:var(--mono);font-size:6.2px;line-height:1.45;color:var(--bone-dim)}
+.law-case b,.law-verdict b{font-weight:500;color:var(--bone)}
+.law-case em,.law-verdict em{font-style:normal;color:var(--muted)}
+.law-case small{flex-basis:100%;color:var(--muted);font-size:5.8px}
+.law-case-kind{padding:1px 4px;border-radius:4px;font-size:5.4px;letter-spacing:.05em;text-transform:uppercase;background:rgba(168,67,56,.24);color:#ffb0a3;border:1px solid rgba(255,120,102,.35)}
+.law-case-kind.feud-kill{background:rgba(201,162,92,.14);color:#f1cc8b;border-color:rgba(201,162,92,.35)}
+.law-verdict span{color:var(--gold-bright);text-transform:uppercase;font-size:5.5px;letter-spacing:.06em}
+.chron-item.law .chron-meta i{background:#e3bd70}
+.chron-item.law{border-left:2px solid rgba(227,189,112,.55)}
+.chron-item.justice .chron-meta i{background:#c9a25c}
+.chron-item.justice{border-left:2px solid rgba(201,162,92,.5)}
 
 /* ---------- RTS selection, health bars & command card ---------- */
 .select-box{position:fixed;z-index:24;border:1px solid rgba(236,208,141,.9);background:rgba(201,162,92,.14);box-shadow:inset 0 0 0 1px rgba(0,0,0,.35);pointer-events:none;border-radius:2px}

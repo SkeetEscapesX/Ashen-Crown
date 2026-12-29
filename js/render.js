@@ -119,6 +119,8 @@ export class AshenRenderer {
     this.caravanViews = new Map();
     this.warbandViews = new Map();
     this.arrowPool = [];
+    this.mootGroup = null;
+    this.mootSpeech = null;
     this.monolithViews = new Map();
     this.selected = null;
     this.selectionIds = new Set();
@@ -1278,6 +1280,85 @@ export class AshenRenderer {
     return g;
   }
 
+  buildMootCircle() {
+    const g = new THREE.Group();
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + 0.35;
+      if (i === 0) continue;
+      const h = 0.8 + (i % 3) * 0.22;
+      const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.26 + (i % 2) * 0.06, 0.36, h, 5), this.mats.stone);
+      stone.position.set(Math.cos(a) * 2.35, h / 2, Math.sin(a) * 2.35);
+      stone.rotation.y = a; stone.rotation.z = Math.sin(i * 1.9) * 0.05;
+      stone.castShadow = true; stone.receiveShadow = true; g.add(stone);
+      const rune = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.3, 0.02), this.mats.rune);
+      rune.position.set(Math.cos(a) * 2.06, h * 0.68, Math.sin(a) * 2.06);
+      rune.rotation.y = Math.PI / 2 - a; g.add(rune);
+    }
+    const dais = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.9, 0.2, 7), this.mats.stoneDark);
+    dais.position.y = 0.1; dais.receiveShadow = true; g.add(dais);
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.9, 0.34), this.mats.stone);
+    slab.position.set(0, 0.62, 0); slab.rotation.y = 0.35; slab.castShadow = true; g.add(slab);
+    const mark = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.03), this.mats.gold);
+    mark.position.set(0.08, 0.78, 0.19); mark.rotation.y = 0.35; g.add(mark);
+    for (const sgn of [-1, 1]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 2.4, 5), this.mats.woodDark);
+      pole.position.set(sgn * 1.05, 1.2, 2.5); pole.castShadow = true; g.add(pole);
+      const flag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.55, 0.42), this.mats.gold);
+      flag.position.set(sgn * 1.05, 2.08, 2.7); g.add(flag);
+    }
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex, color: 0xe6c478, transparent: true, opacity: 0.3, depthWrite: false, blending: THREE.AdditiveBlending }));
+    glow.position.set(0, 0.9, 0); glow.scale.set(4.2, 4.2, 1); g.add(glow);
+    g.userData.mootGlow = glow;
+    return g;
+  }
+
+  makeMootSpeechSprite() {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 64, 64);
+    ctx.fillStyle = 'rgba(18,14,9,0.86)';
+    ctx.strokeStyle = 'rgba(236,208,141,0.95)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(8, 9, 48, 34, 10); else ctx.rect(8, 9, 48, 34);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(23, 43); ctx.lineTo(19, 56); ctx.lineTo(34, 43); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#f4dca2';
+    for (const x of [21, 32, 43]) { ctx.beginPath(); ctx.arc(x, 26, 4, 0, Math.PI * 2); ctx.fill(); }
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+    const sp = new THREE.Sprite(mat); sp.scale.set(0.8, 0.8, 1); sp.visible = false; sp.renderOrder = 15;
+    this.scene.add(sp);
+    this.mootSpeech = sp;
+  }
+
+  syncMoot() {
+    const sim = this.sim;
+    const m = sim.moot;
+    const active = !!(m && m.active);
+    if (!active) {
+      if (this.mootGroup) this.mootGroup.visible = false;
+      if (this.mootSpeech) this.mootSpeech.visible = false;
+      return;
+    }
+    if (!this.mootGroup) { this.mootGroup = this.buildMootCircle(); this.scene.add(this.mootGroup); }
+    this.mootGroup.visible = true;
+    this.mootGroup.position.set(m.x, groundHeight(m.x, m.z) + 0.02, m.z);
+    const glow = this.mootGroup.userData.mootGlow;
+    if (glow) {
+      const pulse = 1 + Math.sin(this.clock * 2.2) * 0.08;
+      glow.scale.set(4.2 * pulse, 4.2 * pulse, 1);
+      glow.material.opacity = 0.28 + Math.sin(this.clock * 2.6) * 0.07;
+    }
+    const spk = m.speakerId ? sim.agent(m.speakerId) : null;
+    const speaking = !!(spk && !spk.dead && spk.mootId === m.id && !(spk.moving && spk.walkSpeed > 0.05));
+    if (speaking && !this.mootSpeech) this.makeMootSpeechSprite();
+    if (this.mootSpeech) {
+      this.mootSpeech.visible = speaking;
+      if (speaking) this.mootSpeech.position.set(spk.x, groundHeight(spk.x, spk.z) + 2.56 + Math.sin(this.clock * 5 + spk.id) * 0.04, spk.z);
+    }
+  }
+
   syncAgents(dt) {
     const sim = this.sim;
     const t = this.clock;
@@ -1307,17 +1388,29 @@ export class AshenRenderer {
       g.scale.setScalar(gscale);
       g.position.set(a.x, a.y, a.z);
       const walking = a.moving && a.walkSpeed > 0.05;
+      const speaking = !!(sim.moot && sim.moot.active && sim.moot.speakerId === a.id && a.mootId);
       const dancing = sim.danceId === a.id && a.working > 0 && a.action === 'socialize';
       let bob = 0;
       pp.legL.rotation.set(0, 0, 0); pp.legR.rotation.set(0, 0, 0);
       pp.armL.rotation.set(0, 0, 0); pp.armR.rotation.set(0, 0, 0);
       pp.armL.rotation.z = -0.08; pp.armR.rotation.z = 0.08;
+      if (pp.head) pp.head.rotation.set(0, 0, 0);
       if (walking) {
         const sw = Math.sin(a.phase) * 0.78;
         pp.legL.rotation.x = sw; pp.legR.rotation.x = -sw;
         pp.armL.rotation.x = -sw * 0.72; pp.armR.rotation.x = sw * 0.72;
         bob = Math.abs(Math.sin(a.phase)) * 0.055;
         g.rotation.y = a.facing;
+      } else if (speaking) {
+        g.rotation.y = a.facing;
+        const sway = Math.sin(t * 6.2 + a.id * 1.3);
+        pp.armR.rotation.x = -1.05 + sway * 0.35;
+        pp.armR.rotation.z = 0.28 + Math.sin(t * 4.4 + a.id) * 0.22;
+        pp.armL.rotation.x = -0.3 + Math.cos(t * 5.1 + a.id) * 0.28;
+        pp.armL.rotation.z = -0.18;
+        pp.head.rotation.y = Math.sin(t * 3.7 + a.id) * 0.18;
+        pp.head.rotation.x = Math.sin(t * 6.4 + a.id) * 0.06;
+        bob = Math.abs(Math.sin(t * 5.2 + a.id)) * 0.03;
       } else if (dancing) {
         g.rotation.y = a.facing + t * 2.2;
         pp.armL.rotation.z = -1.25 + Math.sin(t * 7 + a.id) * 0.45;
@@ -1326,7 +1419,11 @@ export class AshenRenderer {
         bob = Math.abs(Math.sin(t * 5 + a.id)) * 0.09;
       } else if (a.working > 0) {
         g.rotation.y = a.facing + (a.action === 'socialize' ? Math.sin(t * 2 + a.id) * 0.4 : 0);
-        if (a.action === 'attack' || a.action === 'gather') {
+        if (a.action === 'moot') {
+          g.rotation.y = a.facing + Math.sin(t * 1.2 + a.id) * 0.04;
+          pp.armL.rotation.x = -0.18; pp.armR.rotation.x = -0.18;
+          bob = Math.sin(t * 1.4 + a.id) * 0.012;
+        } else if (a.action === 'attack' || a.action === 'gather') {
           const sw = Math.sin(t * 10.5 + a.id * 1.7);
           pp.armR.rotation.x = -1.25 + sw * 0.95;
           pp.armL.rotation.x = -0.35;
@@ -2183,6 +2280,7 @@ export class AshenRenderer {
 
     this.syncStructures();
     this.syncAgents(dt);
+    this.syncMoot();
     this.syncSelectionVisuals();
     this.syncAnimals();
     this.syncCaravans();

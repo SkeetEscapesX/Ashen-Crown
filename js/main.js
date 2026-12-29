@@ -13,7 +13,7 @@ const ACTION_TEXT = {
   forage: 'foraging for food', gather: 'gathering raw materials', rest: 'resting and recovering',
   socialize: 'seeking company or ritual', build: 'raising a structure', craft: 'tinkering toward a discovery',
   attack: 'hunting, fighting or raiding', flee: 'fleeing danger', move: 'marching under orders', idle: 'standing idle', dead: 'deceased',
-  tend: 'tending the herd and pen',
+  tend: 'tending the herd and pen', moot: 'holding council at the moot',
 };
 const STRUCT_DESC = {
   campfire: 'A ring of stones, dry tinder and stubborn flame. It is the first architecture of safety: warmth, cooked meat and a place to speak laws aloud.',
@@ -113,7 +113,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
-    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warbandsPanel: $('warbandsPanel'), economyPanel: $('economyPanel'),
+    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), economyPanel: $('economyPanel'),
     campaignHud: $('campaignHud'), campaignModal: $('campaignModal'), campaignEnd: $('campaignEnd'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
@@ -1465,6 +1465,7 @@ function start() {
     updateEconomyPanel();
     updateCampaignHud();
     updateWarbandsPanel();
+    updateLawsPanel();
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -2580,6 +2581,63 @@ function start() {
       updateWarbandsPanel(true);
     });
     updateWarbandsPanel(true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Moots, laws & justice panel
+  // ---------------------------------------------------------------------------
+  let lawsSig = null;
+
+  function renderLawsPanel(rep) {
+    const active = rep.laws;
+    const lawChips = active.length
+      ? active.map(l => `<div class="law-chip"><strong>${esc(l.name)}</strong><span>${esc(l.effect)}</span></div>`).join('')
+      : `<div class="law-empty">No laws have been proclaimed. ${rep.knowsLaw ? (rep.canMoot ? 'A moot will convene soon.' : 'A moot needs a keep, workshop or standing stones.') : 'Learn the Blood Law to hold a moot.'}</div>`;
+    const cases = rep.pendingCases.length
+      ? rep.pendingCases.slice(0, 4).map(c => `<div class="law-case"><span class="law-case-kind ${esc(c.kind)}">${esc(c.kindLabel)}</span><b>${esc(c.accusedName)}</b>${c.victimName ? `<em>— ${esc(c.victimName)}</em>` : ''}${c.detail ? `<small>${esc(c.detail)}</small>` : ''}</div>`).join('')
+      : '<div class="law-empty muted">No accused await trial.</div>';
+    const verdicts = rep.recentVerdicts.length
+      ? rep.recentVerdicts.slice(0, 3).map(v => `<div class="law-verdict"><span>${esc(v.verdictLabel)}</span><b>${esc(v.accusedName)}</b><em>${esc(v.judgeName || 'the moot')}</em></div>`).join('')
+      : '';
+    el.lawsPanel.innerHTML = `
+      <div class="law-head"><span class="eyebrow">Moots, Laws &amp; Justice</span><span class="law-status" id="lawStatus"></span></div>
+      <div class="law-list">${lawChips}</div>
+      <div class="law-sub"><span>Before the Moot</span><span class="law-case-count">${rep.pendingCases.length ? `${rep.pendingCases.length} awaiting trial` : ''}</span></div>
+      <div class="law-cases">${cases}</div>
+      ${verdicts ? `<div class="law-sub"><span>Recent Verdicts</span></div><div class="law-verdicts">${verdicts}</div>` : ''}`;
+  }
+
+  function updateLawsPanel(force = false) {
+    if (!el.lawsPanel) return;
+    const rep = sim.lawsReport();
+    const sig = JSON.stringify([
+      rep.knowsLaw, rep.canMoot,
+      rep.laws.map(l => l.id),
+      rep.pendingCases.map(c => [c.id, c.accusedName, c.kind, c.victimName, c.detail]),
+      rep.recentVerdicts.map(v => [v.id, v.verdict]),
+      rep.moot ? [rep.moot.phase, rep.moot.siteName, rep.moot.lawId, rep.moot.cases.join(',')] : null,
+    ]);
+    if (force || sig !== lawsSig) {
+      lawsSig = sig;
+      renderLawsPanel(rep);
+    }
+    const st = el.lawsPanel.querySelector('#lawStatus');
+    if (st) {
+      let txt = '';
+      if (rep.moot) {
+        const phase = rep.moot.phase === 'gather' ? 'gathering'
+          : rep.moot.phase === 'speak' ? (rep.moot.speakerName ? `${rep.moot.speakerName} speaks` : 'debating')
+          : rep.moot.phase === 'judge' ? 'passing judgment' : 'closing';
+        txt = `Moot at ${rep.moot.siteName} · ${phase}${rep.moot.lawName && rep.moot.phase === 'speak' ? ` · ${rep.moot.lawName}` : ''}`;
+      } else if (!rep.knowsLaw) {
+        txt = 'The Blood Law is not yet known';
+      } else if (!rep.canMoot) {
+        txt = 'No moot ground — raise a keep, workshop or shrine';
+      } else {
+        txt = `Next moot in ${Math.max(0, Math.ceil(rep.nextMootIn != null ? rep.nextMootIn : 0))}s${rep.siteName ? ` at ${rep.siteName}` : ''}`;
+      }
+      if (st.textContent !== txt) st.textContent = txt;
+    }
   }
 
   function updateChronicle() {
