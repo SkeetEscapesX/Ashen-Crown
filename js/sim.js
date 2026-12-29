@@ -327,6 +327,36 @@ export const LAWS = {
 };
 export const LAW_ORDER = ['grain_sharing', 'exile_outlaws', 'war_taxes', 'shrine_sanctuary'];
 
+export const DOCTRINES = {
+  hearth_hospitality: {
+    id: 'hearth_hospitality', name: 'Hearth Hospitality', cult: 'The Hearthbound',
+    summary: 'No guest leaves a hearth unfed and no neighbour starves while another has grain.',
+    effect: 'Followers share food farther and more generously with the hungry.',
+  },
+  blood_sacrifice: {
+    id: 'blood_sacrifice', name: 'Blood Sacrifice', cult: 'The Order of the Ember',
+    summary: 'Strength is drawn from offerings of blood and fire, and the brave are honoured above all.',
+    effect: 'Followers fight with greater zeal in battle and are slower to flee.',
+  },
+  rune_fasting: {
+    id: 'rune_fasting', name: 'Rune Fasting', cult: 'The Silent Rune',
+    summary: 'The stones are read through hunger and silence; the faithful eat little and listen long.',
+    effect: 'Followers hunger more slowly and draw more rites from standing stones.',
+  },
+  ancestor_reverence: {
+    id: 'ancestor_reverence', name: 'Ancestor Reverence', cult: 'The Ancestral Kindred',
+    summary: 'The dead are remembered at every hearth; their names steady the living through fear and sorrow.',
+    effect: 'Followers steady their fear and deepen their loyalty beside shrines.',
+  },
+};
+export const DOCTRINE_ORDER = ['hearth_hospitality', 'blood_sacrifice', 'rune_fasting', 'ancestor_reverence'];
+export const SEASON_FEASTS = ['The Greening Festival', 'The Sun-Feast', 'The Harvest Home', 'The Long-Night Feast'];
+export const FESTIVAL_LAYOUT = {
+  drumAngles: [0.45, 0.85], drumPropRadius: 2.55, drumAgentRadius: 3.1,
+  feastAngle: 3.6, tableRadius: 2.6, feasterAngles: [3.35, 3.85], feasterRadius: 3.25,
+  dancerAngles: [1.35, 1.85, 2.35, 2.85], dancerRadius: 3.2,
+};
+
 export const ROYAL_BUILDINGS = {
   farm: {
     id: 'farm', type: 'farm', name: 'Farmstead',
@@ -465,7 +495,7 @@ export class AshenSim {
     this.usedNames = new Set();
     this.feuds = new Set();
     this.feudUntil = new Map();
-    this.religion = { rites: 0, cult: null, holyWars: 0 };
+    this.religion = { rites: 0, cult: null, holyWars: 0, festivals: 0, conversions: 0 };
     this.plague = { active: false, infected: 0, deaths: 0, name: null, started: 0 };
     this.famineT = 0;
     this.famineActive = false;
@@ -537,10 +567,15 @@ export class AshenSim {
     this.accusedAt = new Map();
     this.justiceStats = { lawsPassed: 0, casesTried: 0, fines: 0, exiles: 0, bloodPrices: 0, grainShared: 0, warTax: 0 };
 
+    this.festivals = [];
+    this.festivalSeq = 0;
+    this.missionarySeq = 0;
+
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
       heirId: null, heirBasis: null, heirSince: null, regentId: null, crisis: null,
       alive: true, pop: 0, food: 0, structures: 0, feuds: new Set(), lastSiteCheck: 0,
+      doctrine: null, cultName: null, festivalSeason: -1, nextFestivalAt: 0, nextMissionaryAt: 0, conversions: 0,
     }));
     this.clanMap = Object.fromEntries(this.clans.map(c => [c.id, c]));
     this.clans.find(c => c.id === 'outlaw').hidden = true;
@@ -726,7 +761,7 @@ export class AshenSim {
       dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
       unitType: null, royalTroop: false, clanRole: null, herderOf: null,
       warbandId: null, warbandRole: null, shield: false,
-      mootId: null, exiled: false, robberies: 0,
+      mootId: null, exiled: false, robberies: 0, festivalId: null, festivalRole: null, missionary: null,
       action: 'idle', target: null, targetPoint: null, targetKey: null, order: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
       pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
@@ -943,7 +978,7 @@ export class AshenSim {
     const free = [], fallback = [];
     for (const a of this.agents) {
       if (a.dead || a.clan !== clanId || a.age < 16) continue;
-      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf || a.mootId) continue;
+      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf || a.mootId || a.festivalId || a.missionary) continue;
       if (a.clanRole === 'herder' && a.herderOf !== corralId) continue;
       if (a.warbandId) { fallback.push(a); continue; }
       free.push(a);
@@ -1697,15 +1732,17 @@ export class AshenSim {
     const inSanctuary = this.hasLaw('shrine_sanctuary') && this.inSanctuary(agent);
     const shrineRefuge = this.hasLaw('shrine_sanctuary') && !inSanctuary ? this.nearestStructure(agent, ['shrine'], 50) : null;
     const exileNear = this.hasLaw('exile_outlaws') && agent.clan === 'outlaw' && !inSanctuary ? this.nearestClanSettlement(agent, 11) : null;
+    const bloodDoc = this.doctrineOf(agent) === 'blood_sacrifice';
+    const clanFest = this.festivalForClan(agent.clan);
     return [
       hungry * 1.35 + (inv.food < 1 ? 0.45 : 0) + (s.food ? 0.42 : 0) + 0.14 + (agent.hunger > 70 ? 0.35 : 0), // forage
       (siteMissingGather ? 0.4 : 0) + (site && site.type === 'campfire' ? 0.3 : 0) + (missingMats ? 0.62 : 0) + (agent.greed / 100) * 0.2 + (hasSiteMats ? 0.24 : 0) + 0.1, // gather
       cold * 0.52 + tired * 0.34 + (1 - agent.health / 100) * 0.24 + (nearFire ? 0.5 : 0.04) + (hasFireOwn && !nearFire ? 0.12 : 0) - (hungry > 0.62 ? 0.45 : 0) + sick * 0.15, // rest
-      (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0) + marketPull, // socialize
+      (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0) + marketPull + (clanFest ? 0.85 : 0), // socialize
       (site ? 0.86 : 0) + (hasSiteMats ? 0.6 : 0) + (siteNeed && inv.wood + inv.stone + inv.iron + inv.clay > 0 ? 0.28 : 0) + (agent.loyalty / 100 * 0.08) + (cold > 0.35 && site ? 0.12 : 0) + (site && site.type === 'campfire' ? 0.75 : 0), // build
       craftChance * 0.82 + (hasGearMats ? 0.3 : 0) + agent.genome.curiosity * 0.2 + (nearFire ? 0.08 : 0) + 0.06, // craft
-      aggr * 0.62 + agent.dominance / 100 * 0.26 + (s.threat ? 0.45 : 0) + (agent.weapon ? 0.22 : 0) + (hungry > 0.55 ? 0.16 : 0) + (this.knows.has('tools') ? 0.1 : 0) - (inSanctuary ? 0.9 : 0), // attack
-      agent.fear / 100 * 1.05 + (s.threat ? 0.7 : 0) + (agent.health < 38 ? 0.5 : 0) + (sick ? 0.15 : 0) + (agent.clan === 'outlaw' ? 0.06 : 0) + (shrineRefuge && (agent.fear > 18 || agent.health < 70) ? 0.55 : 0) + (exileNear ? 1.35 : 0), // flee
+      aggr * 0.62 + agent.dominance / 100 * 0.26 + (s.threat ? 0.45 : 0) + (agent.weapon ? 0.22 : 0) + (hungry > 0.55 ? 0.16 : 0) + (this.knows.has('tools') ? 0.1 : 0) + (bloodDoc ? 0.16 : 0) - (inSanctuary ? 0.9 : 0), // attack
+      agent.fear / 100 * 1.05 + (s.threat ? 0.7 : 0) + (agent.health < 38 ? 0.5 : 0) + (sick ? 0.15 : 0) + (agent.clan === 'outlaw' ? 0.06 : 0) + (shrineRefuge && (agent.fear > 18 || agent.health < 70) ? 0.55 : 0) + (exileNear ? 1.35 : 0) - (bloodDoc ? 0.05 : 0), // flee
     ];
   }
 
@@ -1805,6 +1842,11 @@ export class AshenSim {
         break;
       }
       case 'socialize': {
+        const clanFest = this.festivalForClan(agent.clan);
+        if (clanFest) {
+          const festShrine = this.structures.find(s => s.id === clanFest.shrineId && s.built);
+          if (festShrine) { agent.target = festShrine; agent.targetKey = 'structure'; break; }
+        }
         if (this.marketDay.active && agent.clan !== 'outlaw' && this.rand() < 0.74) {
           const market = this.nearestStructure(agent, ['market'], 70, agent.clan);
           if (market) { agent.target = market; agent.targetKey = 'structure'; break; }
@@ -1957,6 +1999,7 @@ export class AshenSim {
     this.updateAnimals(dt);
     this.updateAgents(dt);
     this.updateJustice(dt);
+    this.updateFaith(dt);
     this.updateHusbandry(dt);
     this.updateWarbands(dt);
     this.updateArrows(dt);
@@ -2130,12 +2173,17 @@ export class AshenSim {
     // spatial-ish separation (only check near peers via simple O(n^2), n <= 70)
     for (const a of this.agents) {
       if (a.dead) continue;
+      const doc = this.doctrineOf(a);
       // --- biological aging & drives ---
       a.age += dt / 13; // 1 year ≈ 13 seconds
       a.mateCd = Math.max(0, a.mateCd - dt);
       a.attackCd = Math.max(0, a.attackCd - dt);
       a.dopamine = Math.max(0, a.dopamine - dt * 0.3);
       a.fear = Math.max(0, a.fear - dt * (1.4 + a.loyalty * 0.01));
+      if (doc === 'ancestor_reverence') {
+        a.fear = Math.max(0, a.fear - dt * 0.55);
+        if (this.nearStructure(a, ['shrine'], 9)) a.loyalty = Math.min(100, a.loyalty + dt * 0.14);
+      }
       if (this.hasLaw('shrine_sanctuary') && this.inSanctuary(a)) {
         a.fear = Math.max(0, a.fear - dt * 5);
         if (a.health < a.maxHealth) a.health = Math.min(a.maxHealth, a.health + dt * 0.18);
@@ -2162,7 +2210,7 @@ export class AshenSim {
         a.health = Math.min(a.maxHealth, a.health + dt * (0.35 + (this.nearStructure(a, ['campfire', 'shrine'], 6) ? 0.5 : 0)));
       }
       // hunger increases faster with cold / sprinting / poor metabolism
-      const hungerRate = 0.52 * (0.65 + a.genome.metabolism * 0.75) * (winter ? 1.24 : 1) * (1 + (a.action === 'flee' ? 0.5 : 0));
+      const hungerRate = 0.52 * (0.65 + a.genome.metabolism * 0.75) * (winter ? 1.24 : 1) * (1 + (a.action === 'flee' ? 0.5 : 0)) * (doc === 'rune_fasting' ? 0.82 : 1);
       a.hunger = Math.min(100, a.hunger + dt * hungerRate);
 
       // --- eating from inventory when peckish ---
@@ -2178,7 +2226,7 @@ export class AshenSim {
 
       // --- brain decision ---
       a.thinkTimer -= dt;
-      if (!a.warbandId && !a.mootId) {
+      if (!a.warbandId && !a.mootId && !a.festivalId && !a.missionary) {
         if (a.thinkTimer <= 0) {
           this.chooseAction(a);
         }
@@ -2218,24 +2266,30 @@ export class AshenSim {
       }
     }
     // Larder sharing: those who hold grain share with starving kin nearby.
+    const doc = this.doctrineOf(a);
+    const hearth = doc === 'hearth_hospitality';
     const sharingLaw = this.hasLaw('grain_sharing');
-    if (a.inv.food > (sharingLaw ? 1.8 : 8)) {
-      const shareDist2 = sharingLaw ? 24 * 24 : 110;
-      const shareHunger = sharingLaw ? 58 : 70;
-      const shareReserve = sharingLaw ? 1.2 : 6;
-      const shareOthers = sharingLaw && a.clan !== 'outlaw';
+    const shareThreshold = sharingLaw ? 1.8 : hearth ? 4 : 8;
+    if (a.inv.food > shareThreshold) {
+      const shareDist2 = sharingLaw ? 24 * 24 : hearth ? 17 * 17 : 110;
+      const shareHunger = sharingLaw ? 58 : hearth ? 64 : 70;
+      const shareReserve = sharingLaw ? 1.2 : hearth ? 3.5 : 6;
+      const shareRate = sharingLaw ? 3.0 : hearth ? 2.4 : 1.8;
+      const shareOthers = (sharingLaw || hearth) && a.clan !== 'outlaw';
       for (const o of this.agents) {
         if (o.dead || o === a) continue;
         if (o.clan !== a.clan && !(shareOthers && o.clan !== 'outlaw')) continue;
-        if (o.hunger < shareHunger || o.inv.food > (sharingLaw ? 4 : 3)) continue;
+        if (o.hunger < shareHunger || o.inv.food > (sharingLaw ? 4 : hearth ? 3.5 : 3)) continue;
         if ((o.x - a.x) ** 2 + (o.z - a.z) ** 2 > shareDist2) continue;
-        const give = Math.min(dt * (sharingLaw ? 3.0 : 1.8), a.inv.food - shareReserve, 4);
+        const give = Math.min(dt * shareRate, a.inv.food - shareReserve, 4);
         if (give > 0) {
           a.inv.food -= give; o.inv.food += give;
-          a.loyalty = Math.min(100, a.loyalty + dt * (sharingLaw ? 0.09 : 0.05));
+          a.loyalty = Math.min(100, a.loyalty + dt * (sharingLaw ? 0.09 : hearth ? 0.07 : 0.05));
           if (sharingLaw) {
             o.loyalty = Math.min(100, o.loyalty + dt * 0.04);
             this.justiceStats.grainShared = (this.justiceStats.grainShared || 0) + give;
+          } else if (hearth) {
+            o.loyalty = Math.min(100, o.loyalty + dt * 0.03);
           }
         }
         break;
@@ -2263,7 +2317,7 @@ export class AshenSim {
       if (rune && this.knows.has('fire')) {
         a.ritualCount += dt;
         if (this.rand() < dt * 0.6) {
-          this.religion.rites += 1;
+          this.religion.rites += this.riteRate(a);
           this.danceId = a.id;
           if (!this.knows.has('faith') && this.rand() < dt * 0.25) {
             const t = TECHS.faith;
@@ -2274,12 +2328,7 @@ export class AshenSim {
         }
       }
     }
-    // Cult naming once the first shrine stands
-    if (this.religion.cult == null && this.knows.has('faith') && this.structures.some(s => s.built && s.type === 'shrine')) {
-      const cultNames = ['The Order of the Ember', 'The Keepers of the Black Stone', 'The Hearthbound', 'The Silent Rune'];
-      this.religion.cult = cultNames[Math.floor(this.rand() * cultNames.length)];
-      this.log('A Faith Takes Root', `${this.religion.cult} gathers beneath the standing stones, offering grain and whispered names to the sky.`, 'faith', true);
-    }
+    // Cult naming and doctrine adoption are handled by updateFaith once a shrine stands.
   }
 
   moveToward(a, tx, tz, speed, dt) {
@@ -2449,6 +2498,17 @@ export class AshenSim {
             this.socialInteraction(a, a.target, dt);
             if (a.thinkTimer > 0.3 && !(a.target.sex !== a.sex && a.target.age > 16 && a.age > 16)) a.thinkTimer = 0.3;
           }
+        } else if (a.targetKey === 'structure' && a.target && a.target.type === 'shrine') {
+          if (d > 4.4) this.moveToward(a, dest.x, dest.z, speed * 0.95, dt);
+          else {
+            a.facing = Math.atan2(dx, dz); a.working = 0.55;
+            this.addReward(a, dt * 0.3);
+            a.loyalty = Math.min(100, a.loyalty + dt * 0.12);
+            this.religion.rites += dt * 0.35 * this.riteRate(a);
+            a.ritualCount += dt;
+            if (this.rand() < dt * 0.7) this.danceId = a.id;
+            if (a.thinkTimer > 0.5) a.thinkTimer = 0.5;
+          }
         } else if (a.targetKey === 'structure' && a.target && a.target.type === 'market') {
           // market-day gathering at the clan stall
           if (d > 2.5) this.moveToward(a, dest.x, dest.z, speed * 0.94, dt);
@@ -2464,7 +2524,7 @@ export class AshenSim {
           if (d > 2.0) this.moveToward(a, dest.x, dest.z, speed * 0.92, dt);
           else {
             a.facing = Math.atan2(dx, dz); a.working = 0.6;
-            this.religion.rites += dt * 0.9;
+            this.religion.rites += dt * 0.9 * this.riteRate(a);
             a.ritualCount += dt;
             this.danceId = a.id;
             if (a.thinkTimer > 0.3) a.thinkTimer = 0.3;
@@ -2617,7 +2677,7 @@ export class AshenSim {
     if (rune && this.knows.has('fire')) {
       this.danceId = a.id;
       a.working = 0.6;
-      this.religion.rites += dt * 0.55;
+      this.religion.rites += dt * 0.55 * this.riteRate(a);
       a.ritualCount += dt;
     }
     // A small social reward makes cooperation more likely to be reinforced.
@@ -2627,7 +2687,7 @@ export class AshenSim {
   socialProximity(a, dt) {
     const rune = this.nearestRune(a, 7);
     if (rune && this.knows.has('fire')) {
-      this.danceId = a.id; a.working = 0.6; this.religion.rites += dt * 0.5; a.ritualCount += dt;
+      this.danceId = a.id; a.working = 0.6; this.religion.rites += dt * 0.5 * this.riteRate(a); a.ritualCount += dt;
     }
   }
 
@@ -2699,6 +2759,7 @@ export class AshenSim {
     if (b.action === 'rest' && b.stamina < 35) dmg *= 1.12;
     // leaders & clan feuds are more vicious
     if (this.clanOf(a)?.leaderId === a.id) dmg *= 1.08;
+    if (this.doctrineOf(a) === 'blood_sacrifice') dmg *= 1.12;
     dmg *= scale;
     b.health -= dmg;
     b.fear = Math.min(100, b.fear + 22 + dmg * 0.6);
@@ -3352,7 +3413,7 @@ export class AshenSim {
       const tx = targetHold ? targetHold.x : (owner ? owner.center[0] : h.x);
       const tz = targetHold ? targetHold.z : (owner ? owner.center[1] : h.z);
       const clanId = owner ? owner.id : lord.clan;
-      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order && !a.warbandId && !a.mootId && a.clanRole !== 'herder')
+      const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 15 && !a.order && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && a.clanRole !== 'herder')
         .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
       const squad = pool.slice(0, Math.min(2, 1 + Math.floor((h.garrison || 3) / 4) + (restless ? 1 : 0))).map(a => a.id);
       if (!squad.length) return;
@@ -3649,7 +3710,7 @@ export class AshenSim {
     const want = Math.max(1, Math.min(3, Math.floor((h.garrison || 2) * (h.charter ? 0.35 : 0.2))));
     const king = this.kingId ? this.agent(this.kingId) : null;
     const target = king && !king.dead ? { x: king.x, z: king.z } : { x: h.x, z: h.z };
-    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order && !a.warbandId && !a.mootId && a.clanRole !== 'herder')
+    const pool = this.agents.filter(a => !a.dead && a.clan === lord.clan && a.age >= 15 && !a.order && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && a.clanRole !== 'herder')
       .sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || (Math.hypot(a.x - h.x, a.z - h.z) - Math.hypot(b.x - h.x, b.z - h.z)));
     const chosen = pool.slice(0, want).map(a => a.id);
     if (!chosen.length) return { ok: false, msg: 'No free warriors to answer the levy' };
@@ -4723,18 +4784,27 @@ export class AshenSim {
       const aggr = (leaders[0].genome.aggression + leaders[1].genome.aggression) * 0.5;
       const hungry = (leaders[0].hunger + leaders[1].hunger) / 200;
       const monolith = this.monoliths.length > 0 && this.knows.has('faith');
+      const clash = !!(a.doctrine && b.doctrine && a.doctrine !== b.doctrine);
       const pressure = this.weather.droughtT > 0 ? 0.25 : this.famineActive ? 0.22 : 0;
-      const chance = dtSafe(0.0015 + aggr * 0.0022 + hungry * 0.003 + pressure * 0.012 + (monolith ? 0.007 : 0));
+      const chance = dtSafe(0.0015 + aggr * 0.0022 + hungry * 0.003 + pressure * 0.012 + (monolith ? 0.007 : 0) + (clash ? 0.008 : 0));
       if (this.rand() < chance) {
         this.setFeud(a.id, b.id, true);
-        const title = monolith ? 'A Holy War' : 'A Feud Over the Lean Earth';
+        const holy = monolith || clash;
+        const title = holy ? 'A Holy War' : 'A Feud Over the Lean Earth';
         const keyEvt = `auto_feud_${key}_${Math.floor(this.time / 60)}`;
         if (!this.milestones.has(keyEvt)) {
           this.milestones.add(keyEvt);
-          this.log(title, monolith
-            ? `Both the ${a.name} and the ${b.name} claim the Black Obelisk. Prayers turn to war cries; raids begin before the week is out.`
-            : `Hunger and pride curdle between the ${a.name} and the ${b.name}. Raids flare along the paths, and blood is answered with blood.`, 'war', true);
-          if (monolith) this.religion.holyWars++;
+          let text;
+          if (clash) {
+            const da = DOCTRINES[a.doctrine], db = DOCTRINES[b.doctrine];
+            text = `The ${a.name} keep ${da ? da.name : 'their own rites'} while the ${b.name} hold to ${db ? db.name : 'other rites'}. Prayers harden into curses, shrine stones are stoned, and raids begin before the week is out.`;
+          } else if (monolith) {
+            text = `Both the ${a.name} and the ${b.name} claim the Black Obelisk. Prayers turn to war cries; raids begin before the week is out.`;
+          } else {
+            text = `Hunger and pride curdle between the ${a.name} and the ${b.name}. Raids flare along the paths, and blood is answered with blood.`;
+          }
+          this.log(title, text, 'war', true);
+          if (holy) this.religion.holyWars++;
         }
       }
     }
@@ -4969,7 +5039,7 @@ export class AshenSim {
     const clan = this.clanMap[clanId];
     if (!clan || clan.id === 'outlaw' || clan.hidden) return null;
     if (this.warbands.some(w => w.clan === clanId && w.state !== 'disbanded')) return null;
-    const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 16 && !a.warbandId && !a.mootId);
+    const pool = this.agents.filter(a => !a.dead && a.clan === clanId && a.age >= 16 && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary);
     if (pool.length < 3) return null;
     let leader = opts.leaderId ? this.agent(opts.leaderId) : null;
     if (!leader || leader.dead || leader.clan !== clanId || leader.warbandId) {
@@ -5658,6 +5728,321 @@ export class AshenSim {
   }
 
   // ---------------------------------------------------------------------------
+  // Faith, doctrines, festivals and missionaries
+  // ---------------------------------------------------------------------------
+
+  doctrineOf(agent) {
+    if (!agent) return null;
+    const cl = agent.clan !== 'outlaw' ? this.clanMap[agent.clan] : null;
+    return (cl && cl.doctrine) || agent.cult || null;
+  }
+
+  riteRate(agent) {
+    return this.doctrineOf(agent) === 'rune_fasting' ? 1.5 : 1;
+  }
+
+  festivalForClan(clanId) {
+    if (!clanId || !this.festivals) return null;
+    return this.festivals.find(f => f.active && f.clan === clanId) || null;
+  }
+
+  adoptDoctrine(clan, doctrineId, opts = {}) {
+    const def = DOCTRINES[doctrineId];
+    if (!clan || clan.id === 'outlaw' || !def) return false;
+    const prev = clan.doctrine;
+    clan.doctrine = doctrineId;
+    clan.cultName = def.cult;
+    for (const a of this.agents) if (!a.dead && a.clan === clan.id) a.cult = doctrineId;
+    if (!this.religion.cult) this.religion.cult = def.cult;
+    clan.nextFestivalAt = Math.max(clan.nextFestivalAt || 0, this.time + 4 + this.rand() * 8);
+    clan.nextMissionaryAt = Math.max(clan.nextMissionaryAt || 0, this.time + 40 + this.rand() * 30);
+    if (opts.log !== false) {
+      const root = this.first('faith_root', () => this.log('A Faith Takes Root', `${def.cult} gathers beneath the standing stones, offering grain and whispered names to the sky. ${clan.name} takes up the doctrine of ${def.name}: ${def.summary}`, 'faith', true));
+      if (!root) {
+        this.log(opts.title || 'A Doctrine Is Adopted', `${clan.name} ${prev ? 'sets aside the old ways for' : 'takes up'} the doctrine of ${def.name}. ${def.summary}`, 'faith', false);
+      }
+    }
+    return true;
+  }
+
+  startFestival(clan, shrine) {
+    const def = DOCTRINES[clan.doctrine];
+    if (!def) return null;
+    const feastName = SEASON_FEASTS[this.seasonIndex] || 'The Seasonal Feast';
+    const pool = this.agents.filter(a => !a.dead && a.clan === clan.id && a.age >= 16 && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && !a.order && a.clanRole !== 'herder')
+      .sort((a, b) => ((b.dominance + b.ritualCount * 1.5 + b.genome.sociability * 30) - (a.dominance + a.ritualCount * 1.5 + a.genome.sociability * 30)) || (a.id - b.id));
+    if (!pool.length) return null;
+    const L = FESTIVAL_LAYOUT;
+    const slotSpecs = [];
+    for (let i = 0; i < 2 && slotSpecs.length < pool.length; i++) slotSpecs.push({ role: 'drummer', angle: L.drumAngles[i], radius: L.drumAgentRadius });
+    for (let i = 0; i < 4 && slotSpecs.length < pool.length; i++) slotSpecs.push({ role: 'dancer', angle: L.dancerAngles[i], radius: L.dancerRadius });
+    for (let i = 0; i < 2 && slotSpecs.length < pool.length; i++) slotSpecs.push({ role: 'feaster', angle: L.feasterAngles[i], radius: L.feasterRadius });
+    if (!slotSpecs.length) return null;
+    const id = ++this.festivalSeq;
+    const participants = slotSpecs.map((sp, i) => {
+      const a = pool[i];
+      return {
+        id: a.id, role: sp.role,
+        slotX: clamp(shrine.x + Math.cos(sp.angle) * sp.radius, -41, 41),
+        slotZ: clamp(shrine.z + Math.sin(sp.angle) * sp.radius, -41, 41),
+      };
+    });
+    const fest = {
+      id, active: true, clan: clan.id, doctrine: clan.doctrine, doctrineName: def.name, cultName: def.cult,
+      shrineId: shrine.id, x: shrine.x, z: shrine.z, name: feastName, seasonIndex: this.seasonIndex,
+      startedAt: this.time, endsAt: this.time + 14, participants,
+    };
+    for (const p of participants) {
+      const a = this.agent(p.id);
+      if (!a) continue;
+      a.festivalId = id; a.festivalRole = p.role;
+      a.action = 'socialize'; a.lastChoice = BRAIN_ACTIONS.indexOf('socialize');
+      a.target = null; a.targetKey = null; a.targetPoint = null;
+      a.working = 0; a.thinkTimer = 999; a.sprinting = false;
+    }
+    this.festivals.push(fest);
+    this.religion.festivals = (this.religion.festivals || 0) + 1;
+    const text = `${clan.name} gathers around its shrine for ${feastName}, a holy day of ${def.name}. Drums beat, a feast is laid upon the boards, and dancers circle the standing stones in thanks and remembrance.`;
+    const first = this.first('first_festival', () => this.log('The First Festival', text, 'faith', true));
+    if (!first) this.log('A Holy Day', text, 'faith', false);
+    return fest;
+  }
+
+  updateFestival(fest, dt) {
+    if (!fest || !fest.active) return;
+    const shrine = this.structures.find(s => s.id === fest.shrineId && s.built);
+    const clan = this.clanMap[fest.clan];
+    if (!shrine || !clan || clan.pop <= 0) { this.endFestival(fest); return; }
+    fest.x = shrine.x; fest.z = shrine.z;
+    for (const p of fest.participants) {
+      const a = this.agent(p.id);
+      if (!a || a.dead || a.festivalId !== fest.id) continue;
+      const dx = p.slotX - a.x, dz = p.slotZ - a.z, d = Math.hypot(dx, dz);
+      if (d > 0.75) {
+        this.moveToward(a, p.slotX, p.slotZ, 1.8, dt);
+        a.action = 'socialize'; a.working = 0.35;
+      } else {
+        a.moving = false; a.walkSpeed = 0;
+        a.action = 'socialize'; a.working = 0.55;
+        a.facing = Math.atan2(fest.x - a.x, fest.z - a.z);
+      }
+      a.thinkTimer = 0.5;
+      if (p.role === 'dancer' && d <= 1.2) this.danceId = a.id;
+      a.hunger = Math.max(0, a.hunger - dt * 1.2);
+      a.loyalty = Math.min(100, a.loyalty + dt * 0.15);
+      this.addReward(a, dt * 0.2);
+    }
+    for (const a of this.agents) {
+      if (a.dead || a.clan !== fest.clan) continue;
+      if ((a.x - fest.x) ** 2 + (a.z - fest.z) ** 2 > 144) continue;
+      a.hunger = Math.max(0, a.hunger - dt * 1.4);
+      if (a.health < a.maxHealth) a.health = Math.min(a.maxHealth, a.health + dt * 0.25);
+      a.loyalty = Math.min(100, a.loyalty + dt * 0.16);
+      if (this.doctrineOf(a) === 'ancestor_reverence') a.loyalty = Math.min(100, a.loyalty + dt * 0.08);
+    }
+    const docMult = fest.doctrine === 'rune_fasting' ? 1.5 : fest.doctrine === 'blood_sacrifice' ? 1.3 : fest.doctrine === 'hearth_hospitality' ? 1.2 : 1.1;
+    this.religion.rites += dt * 1.6 * docMult;
+    if (this.time >= fest.endsAt) this.endFestival(fest);
+  }
+
+  endFestival(fest) {
+    if (!fest || !fest.active) return;
+    fest.active = false;
+    for (const p of fest.participants) {
+      const a = this.agent(p.id);
+      if (a && a.festivalId === fest.id) {
+        a.festivalId = null; a.festivalRole = null;
+        if (!a.dead) {
+          a.action = 'idle'; a.working = 0; a.moving = false; a.walkSpeed = 0;
+          a.target = null; a.targetKey = null; a.targetPoint = null;
+          a.thinkTimer = 0.2 + this.rand() * 0.3;
+        }
+      }
+    }
+    for (const a of this.agents) if (a.festivalId === fest.id) { a.festivalId = null; a.festivalRole = null; }
+    this.festivals = this.festivals.filter(f => f !== fest);
+  }
+
+  updateFaith(dt) {
+    if (!this.knows.has('faith')) return;
+    for (const clan of this.clans) {
+      if (clan.id === 'outlaw' || clan.hidden || clan.pop <= 0) continue;
+      if (!clan.doctrine && this.hasStructure(clan.id, 'shrine', true)) {
+        const used = new Set(this.clans.map(c => c.doctrine).filter(Boolean));
+        let pool = DOCTRINE_ORDER.filter(id => !used.has(id));
+        if (!pool.length) pool = DOCTRINE_ORDER.slice();
+        const pick = pool[Math.floor(this.rand() * pool.length)] || DOCTRINE_ORDER[0];
+        this.adoptDoctrine(clan, pick);
+      }
+      if (clan.doctrine) {
+        for (const a of this.agents) if (!a.dead && a.clan === clan.id && a.cult !== clan.doctrine) a.cult = clan.doctrine;
+      }
+    }
+    for (const clan of this.clans) {
+      if (clan.id === 'outlaw' || clan.hidden || clan.pop < 3 || !clan.doctrine) continue;
+      const shrine = this.structures.find(s => s.built && s.type === 'shrine' && s.clan === clan.id);
+      if (!shrine) continue;
+      if (this.festivals.some(f => f.active && f.clan === clan.id)) continue;
+      const key = this.year * 4 + this.seasonIndex;
+      if (clan.festivalSeason === key) continue;
+      if (this.time < (clan.nextFestivalAt || 0)) continue;
+      const fest = this.startFestival(clan, shrine);
+      if (fest) {
+        clan.festivalSeason = key;
+        clan.nextFestivalAt = this.time + SEASON_LENGTH;
+      } else {
+        clan.nextFestivalAt = this.time + 18;
+      }
+    }
+    for (const fest of [...this.festivals]) this.updateFestival(fest, dt);
+    this.scheduleMissionaries();
+    this.updateMissionaries(dt);
+  }
+
+  scheduleMissionaries() {
+    for (const clan of this.clans) {
+      if (clan.id === 'outlaw' || clan.hidden || clan.pop < 4) continue;
+      if (!clan.doctrine || !this.hasStructure(clan.id, 'shrine', true)) continue;
+      if (this.time < (clan.nextMissionaryAt || 0)) continue;
+      if (this.agents.some(a => !a.dead && a.missionary && a.missionary.fromClan === clan.id)) continue;
+      if (this.agents.some(a => a.missionary && a.missionary.toClan === clan.id && a.missionary.phase === 'preach')) {
+        clan.nextMissionaryAt = this.time + 20;
+        continue;
+      }
+      let target = null, bestD = Infinity;
+      for (const c of this.clans) {
+        if (c.id === clan.id || c.id === 'outlaw' || c.hidden || c.pop <= 0) continue;
+        if (c.doctrine === clan.doctrine) continue;
+        const d = Math.hypot(c.center[0] - clan.center[0], c.center[1] - clan.center[1]);
+        if (d < bestD) { bestD = d; target = c; }
+      }
+      if (!target) { clan.nextMissionaryAt = this.time + 35 + this.rand() * 20; continue; }
+      const pool = this.agents.filter(a => !a.dead && a.clan === clan.id && a.age >= 16 && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && !a.order && a.clanRole !== 'herder' && a.id !== clan.leaderId && a.id !== this.kingId && !a.royalTroop);
+      if (!pool.length) { clan.nextMissionaryAt = this.time + 18; continue; }
+      pool.sort((a, b) => ((b.dominance + b.ritualCount * 2 + b.genome.sociability * 40 + b.loyalty) - (a.dominance + a.ritualCount * 2 + a.genome.sociability * 40 + a.loyalty)) || (a.id - b.id));
+      const m = pool[0];
+      m.missionary = { id: ++this.missionarySeq, fromClan: clan.id, toClan: target.id, doctrine: clan.doctrine, phase: 'travel', startedAt: this.time, preachUntil: 0 };
+      m.action = 'move'; m.lastChoice = -1; m.target = null; m.targetKey = null; m.targetPoint = null;
+      m.working = 0; m.thinkTimer = 999; m.moving = false; m.sprinting = false;
+      clan.nextMissionaryAt = this.time + 85 + this.rand() * 45;
+    }
+  }
+
+  updateMissionaries(dt) {
+    for (const a of this.agents) {
+      if (!a.missionary) continue;
+      if (a.dead) { a.missionary = null; continue; }
+      const ms = a.missionary;
+      const fromClan = this.clanMap[ms.fromClan], toClan = this.clanMap[ms.toClan];
+      if (!fromClan || !toClan || toClan.pop <= 0 || a.clan !== ms.fromClan) {
+        a.missionary = null; a.action = a.dead ? 'dead' : 'idle'; a.working = 0; a.thinkTimer = 0.25;
+        continue;
+      }
+      const targetShrine = this.structures.find(s => s.built && s.type === 'shrine' && s.clan === toClan.id) || null;
+      const tx = targetShrine ? targetShrine.x : toClan.center[0];
+      const tz = targetShrine ? targetShrine.z : toClan.center[1];
+      const rad = targetShrine ? 3.2 : 2.6;
+      const ang = (ms.id * 1.7) % 6.28;
+      const pt = { x: clamp(tx + Math.cos(ang) * rad, -41, 41), z: clamp(tz + Math.sin(ang) * rad, -41, 41) };
+      if (ms.phase === 'travel') {
+        const d = Math.hypot(a.x - pt.x, a.z - pt.z);
+        if (d > 0.9) {
+          this.moveToward(a, pt.x, pt.z, 1.6, dt);
+          a.action = 'move'; a.working = 0;
+        } else {
+          ms.phase = 'preach'; ms.preachUntil = this.time + 5.5;
+          a.moving = false; a.walkSpeed = 0; a.action = 'preach'; a.working = 0.55;
+          a.facing = Math.atan2(tx - a.x, tz - a.z);
+        }
+      } else if (ms.phase === 'preach') {
+        a.moving = false; a.walkSpeed = 0; a.action = 'preach'; a.working = 0.55;
+        a.facing = Math.atan2(tx - a.x, tz - a.z);
+        this.religion.rites += dt * 0.15 * this.riteRate(a);
+        if (this.time >= ms.preachUntil) {
+          const def = DOCTRINES[ms.doctrine];
+          let chance = 0.5 + ((a.dominance || 40) - 50) * 0.005 + (a.genome.sociability - 0.5) * 0.25;
+          if (!toClan.doctrine) chance += 0.3;
+          else {
+            const tl = toClan.leaderId ? this.agent(toClan.leaderId) : null;
+            if (tl && !tl.dead) chance -= (tl.dominance - 50) * 0.003 + (tl.genome.loyalty - 0.5) * 0.25;
+            const king = this.kingId ? this.agent(this.kingId) : null;
+            if (king && !king.dead && king.clan === toClan.id) chance -= 0.08;
+            chance -= 0.05;
+          }
+          chance = clamp(chance, 0.15, 0.85);
+          if (def && toClan.doctrine !== ms.doctrine && this.rand() < chance) {
+            this.convertClan(toClan, ms.doctrine, a, fromClan);
+          }
+          ms.phase = 'return';
+        }
+      } else if (ms.phase === 'return') {
+        const homeX = fromClan.center[0] + Math.cos(ms.id * 1.3) * 2.5;
+        const homeZ = fromClan.center[1] + Math.sin(ms.id * 1.3) * 2.5;
+        const d = Math.hypot(a.x - homeX, a.z - homeZ);
+        if (d > 1.4) {
+          this.moveToward(a, homeX, homeZ, 1.55, dt);
+          a.action = 'move'; a.working = 0;
+        } else {
+          a.missionary = null; a.action = 'idle'; a.working = 0; a.moving = false; a.walkSpeed = 0;
+          a.thinkTimer = 0.2 + this.rand() * 0.3;
+        }
+      }
+    }
+  }
+
+  convertClan(clan, doctrineId, missionary, fromClan) {
+    const def = DOCTRINES[doctrineId];
+    if (!clan || clan.id === 'outlaw' || !def || clan.doctrine === doctrineId) return false;
+    const old = clan.doctrine && DOCTRINES[clan.doctrine] ? DOCTRINES[clan.doctrine].name : null;
+    clan.doctrine = doctrineId; clan.cultName = def.cult;
+    clan.conversions = (clan.conversions || 0) + 1;
+    for (const a of this.agents) if (!a.dead && a.clan === clan.id) a.cult = doctrineId;
+    this.religion.conversions = (this.religion.conversions || 0) + 1;
+    if (fromClan) this.adjustRelation(fromClan.id, clan.id, 10);
+    for (const f of this.festivals) if (f.clan === clan.id) { f.doctrine = doctrineId; f.doctrineName = def.name; f.cultName = def.cult; }
+    const mname = missionary ? missionary.name : 'A wandering preacher';
+    this.log('A Clan Is Converted', `${mname} of the ${fromClan ? fromClan.name : 'faithful'} carries the word of ${def.name} to the ${clan.name}. ${old ? `They turn from the doctrine of ${old}` : 'They had followed no doctrine'} and rededicate their shrine to ${def.cult}; drums sound and offerings are laid on the stones.`, 'faith', true);
+    return true;
+  }
+
+  faithReport() {
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && c.pop > 0).map(c => {
+      const def = c.doctrine ? DOCTRINES[c.doctrine] : null;
+      const fest = this.festivalForClan(c.id);
+      const miss = this.agents.find(a => !a.dead && a.missionary && a.missionary.fromClan === c.id) || null;
+      return {
+        id: c.id, name: c.name, tint: c.tint, pop: c.pop,
+        doctrineId: c.doctrine || null, doctrineName: def ? def.name : '', cultName: c.cultName || '',
+        doctrineSummary: def ? def.summary : '',
+        festivalName: fest ? fest.name : null,
+        nextFestivalIn: fest ? 0 : (c.doctrine ? Math.max(0, (c.nextFestivalAt || 0) - this.time) : null),
+        missionaryName: miss ? miss.name : null,
+        missionaryTo: miss && this.clanMap[miss.missionary.toClan] ? this.clanMap[miss.missionary.toClan].name : null,
+        conversions: c.conversions || 0,
+      };
+    });
+    const activeFestivals = this.festivals.filter(f => f.active).map(f => ({
+      id: f.id, clan: f.clan, clanName: this.clanMap[f.clan]?.name || f.clan,
+      name: f.name, x: f.x, z: f.z, doctrineName: f.doctrineName, participants: f.participants.length,
+    }));
+    const missionaries = this.agents.filter(a => !a.dead && a.missionary).map(a => ({
+      name: a.name,
+      from: this.clanMap[a.missionary.fromClan]?.name || '',
+      to: this.clanMap[a.missionary.toClan]?.name || '',
+      phase: a.missionary.phase,
+    }));
+    return {
+      faithKnown: this.knows.has('faith'),
+      cult: this.religion.cult || '',
+      rites: Math.floor(this.religion.rites || 0),
+      holyWars: this.religion.holyWars || 0,
+      conversions: this.religion.conversions || 0,
+      festivalsHeld: this.religion.festivals || 0,
+      clans, activeFestivals, missionaries,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // Moots, laws and justice
   // ---------------------------------------------------------------------------
 
@@ -5760,7 +6145,7 @@ export class AshenSim {
   }
 
   pickMootElders(exclude) {
-    const pool = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 30 && !a.warbandId && !a.mootId && !a.royalTroop && !exclude.has(a.id));
+    const pool = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 30 && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && !a.royalTroop && !exclude.has(a.id));
     pool.sort((a, b) => (b.age - a.age) || (b.dominance - a.dominance) || (a.id - b.id));
     const out = [];
     const usedClans = new Set();
@@ -5774,7 +6159,7 @@ export class AshenSim {
       if (!out.includes(a)) out.push(a);
     }
     if (out.length < 2) {
-      const fallback = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 20 && !a.warbandId && !a.mootId && !a.royalTroop && !exclude.has(a.id) && !out.includes(a))
+      const fallback = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 20 && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && !a.royalTroop && !exclude.has(a.id) && !out.includes(a))
         .sort((a, b) => (b.age - a.age) || (b.dominance - a.dominance) || (a.id - b.id));
       for (const a of fallback) { if (out.length >= 2) break; out.push(a); }
     }
@@ -5785,7 +6170,7 @@ export class AshenSim {
     const list = [];
     const seen = new Set();
     const add = (a, role) => {
-      if (!a || a.dead || a.clan === 'outlaw' || a.warbandId || a.mootId || seen.has(a.id)) return;
+      if (!a || a.dead || a.clan === 'outlaw' || a.warbandId || a.mootId || a.festivalId || a.missionary || seen.has(a.id)) return;
       seen.add(a.id); list.push({ id: a.id, role });
     };
     const king = this.kingId ? this.agent(this.kingId) : null;
@@ -5797,7 +6182,7 @@ export class AshenSim {
     }
     for (const e of this.pickMootElders(seen)) add(e, 'elder');
     if (list.length < 2) {
-      const extra = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 16 && !a.warbandId && !a.mootId && !seen.has(a.id))
+      const extra = this.agents.filter(a => !a.dead && a.clan !== 'outlaw' && a.age >= 16 && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && !seen.has(a.id))
         .sort((a, b) => (b.dominance - a.dominance) || (a.id - b.id));
       for (const a of extra) { if (list.length >= 2) break; add(a, 'elder'); }
     }
@@ -5850,7 +6235,7 @@ export class AshenSim {
     const trialIds = [];
     const pending = this.cases.filter(c => {
       const a = this.agent(c.accusedId);
-      return a && !a.dead && !a.warbandId && !a.mootId;
+      return a && !a.dead && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary;
     }).sort((a, b) => a.createdAt - b.createdAt);
     for (const c of pending) {
       if (trialIds.length >= 2) break;
@@ -6023,7 +6408,7 @@ export class AshenSim {
     if (!this.nextMootAt || this.nextMootAt <= 0) this.nextMootAt = this.time + 18 + this.rand() * 10;
     const ready = this.cases.some(c => {
       const a = this.agent(c.accusedId);
-      return a && !a.dead && !a.warbandId && !a.mootId;
+      return a && !a.dead && !a.warbandId && !a.mootId && !a.festivalId && !a.missionary;
     });
     if (ready) this.nextMootAt = Math.min(this.nextMootAt, this.time + 5);
     if (this.time >= this.nextMootAt) {
@@ -6378,6 +6763,14 @@ export class AshenSim {
     this.accusedAt = new Map();
     this.justiceStats = { lawsPassed: 0, casesTried: 0, fines: 0, exiles: 0, bloodPrices: 0, grainShared: 0, warTax: 0 };
     for (const a of this.agents) { if (a.mootId) a.mootId = null; }
+    this.religion = { rites: 0, cult: null, holyWars: 0, festivals: 0, conversions: 0 };
+    this.festivals = [];
+    this.festivalSeq = 0;
+    this.missionarySeq = 0;
+    for (const c of this.clans) {
+      c.doctrine = null; c.cultName = null; c.festivalSeason = -1; c.nextFestivalAt = 0; c.nextMissionaryAt = 0; c.conversions = 0;
+    }
+    for (const a of this.agents) { a.cult = null; a.festivalId = null; a.festivalRole = null; a.missionary = null; }
     this.treasury = century.treasury;
     this.stock = { ...century.stock };
     this.royalBuildQueue = [];

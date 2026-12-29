@@ -13,7 +13,7 @@ const ACTION_TEXT = {
   forage: 'foraging for food', gather: 'gathering raw materials', rest: 'resting and recovering',
   socialize: 'seeking company or ritual', build: 'raising a structure', craft: 'tinkering toward a discovery',
   attack: 'hunting, fighting or raiding', flee: 'fleeing danger', move: 'marching under orders', idle: 'standing idle', dead: 'deceased',
-  tend: 'tending the herd and pen', moot: 'holding council at the moot',
+  tend: 'tending the herd and pen', moot: 'holding council at the moot', preach: 'preaching a doctrine abroad',
 };
 const STRUCT_DESC = {
   campfire: 'A ring of stones, dry tinder and stubborn flame. It is the first architecture of safety: warmth, cooked meat and a place to speak laws aloud.',
@@ -113,7 +113,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
-    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), economyPanel: $('economyPanel'),
+    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), faithPanel: $('faithPanel'), economyPanel: $('economyPanel'),
     campaignHud: $('campaignHud'), campaignModal: $('campaignModal'), campaignEnd: $('campaignEnd'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
@@ -333,6 +333,7 @@ function start() {
     if (d.heir) return 'Heir';
     if (d.claimant) return 'Claimant';
     if (a.warbandId && a.warbandRole) return a.warbandRole === 'archer' ? 'Archer' : a.warbandRole === 'leader' ? 'Banner' : 'Shield';
+    if (a.missionary) return 'Missionary';
     if (a.clanRole === 'herder') return 'Herder';
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].role;
     if (a.clan === 'outlaw') return 'Outlaw';
@@ -699,6 +700,7 @@ function start() {
       if (h) out.push(`${a.sex === 'f' ? 'Lady' : 'Lord'} of ${h.name}`);
     }
     if (a.warbandId && a.warbandRole && !d.highKing && !d.chief) out.push(a.warbandRole === 'archer' ? 'Warband Archer' : a.warbandRole === 'leader' ? 'Warband Leader' : 'Warband Shield');
+    if (a.missionary && !a.warbandId && !out.length) out.push('Missionary');
     if (a.clanRole === 'herder' && !a.warbandId && !out.length) out.push('Herder');
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType] && !d.highKing && !d.chief) out.push(`Crown ${ROYAL_UNITS[a.unitType].role}`);
     if (a.clan === 'outlaw' && !out.length) out.push('Outlaw');
@@ -723,6 +725,7 @@ function start() {
       if (h) return (a.sex === 'f' ? 'LADY OF ' : 'LORD OF ') + h.name.toUpperCase();
     }
     if (a.warbandId && a.warbandRole) return a.warbandRole === 'archer' ? 'WARBAND ARCHER' : a.warbandRole === 'leader' ? 'WARBAND LEADER' : 'WARBAND SHIELD';
+    if (a.missionary) return 'MISSIONARY';
     if (a.clanRole === 'herder' && !a.warbandId) return 'HERDER';
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].name.toUpperCase();
     if (a.clan === 'outlaw') return 'OUTLAW';
@@ -1466,6 +1469,7 @@ function start() {
     updateCampaignHud();
     updateWarbandsPanel();
     updateLawsPanel();
+    updateFaithPanel();
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -1514,7 +1518,9 @@ function start() {
       </div>`);
     }
     el.clanList.innerHTML = rows.join('');
-    const cultTxt = sim.religion.cult ? `Cult: ${sim.religion.cult}` : (sim.knows.has('faith') ? 'Rites forming' : 'No faith');
+    const faithRep = sim.faithReport();
+    const doctrineCount = faithRep.clans.filter(c => c.doctrineName).length;
+    const cultTxt = doctrineCount ? `Faith: ${doctrineCount} doctrine${doctrineCount > 1 ? 's' : ''}` : (sim.knows.has('faith') ? 'Rites forming' : 'No faith');
     const crownTxt = sim.kingCrisis ? 'Crown contested' : sim.kingId ? 'High King crowned' : 'No High King';
     el.omenLine.textContent = `${crownTxt} · ${openCrises ? openCrises + ' succession crisis' + (openCrises > 1 ? 'es' : '') : 'line of succession holds'} · ${sim.feuds.size} feud${sim.feuds.size === 1 ? '' : 's'} · ${cultTxt} · ${Math.floor(sim.religion.rites)} rites`;
   }
@@ -2637,6 +2643,67 @@ function start() {
         txt = `Next moot in ${Math.max(0, Math.ceil(rep.nextMootIn != null ? rep.nextMootIn : 0))}s${rep.siteName ? ` at ${rep.siteName}` : ''}`;
       }
       if (st.textContent !== txt) st.textContent = txt;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Faith, festivals & doctrines panel
+  // ---------------------------------------------------------------------------
+  let faithSig = null;
+
+  function faithClanLine(c) {
+    if (c.festivalName) return `Holy day: ${c.festivalName}`;
+    if (c.missionaryName) return `${c.missionaryName} preaching to the ${c.missionaryTo || 'neighbours'}`;
+    if (!c.doctrineName) return 'Awaits a shrine and the faith';
+    const n = c.nextFestivalIn != null ? Math.max(0, Math.ceil(c.nextFestivalIn)) : 0;
+    return `${c.cultName} · next holy day in ${n}s`;
+  }
+
+  function renderFaithPanel(rep) {
+    const rows = rep.clans.map(c => {
+      const badge = c.doctrineName
+        ? `<span class="faith-doctrine">${esc(c.doctrineName)}</span>`
+        : '<span class="faith-doctrine none">No doctrine yet</span>';
+      return `<div class="faith-clan" data-faith-clan="${c.id}"><i class="clan-swatch" style="--tint:${c.tint}"></i><div class="faith-clan-body"><div class="faith-clan-top"><strong>${esc(c.name)}</strong>${badge}</div><small>${esc(faithClanLine(c))}</small></div></div>`;
+    }).join('');
+    el.faithPanel.innerHTML = `
+      <div class="faith-head"><span class="eyebrow">Faith &amp; Festivals</span><span class="faith-status" id="faithStatus"></span></div>
+      <div class="faith-list">${rows}</div>
+      <div class="faith-notes" id="faithNotes"></div>`;
+  }
+
+  function updateFaithPanel(force = false) {
+    if (!el.faithPanel) return;
+    const rep = sim.faithReport();
+    const sig = JSON.stringify([
+      rep.faithKnown,
+      rep.clans.map(c => [c.id, c.doctrineId, c.cultName, c.festivalName, c.missionaryName, c.missionaryTo]),
+      rep.activeFestivals.map(f => [f.id, f.name, f.clan, f.participants]),
+      rep.missionaries.map(m => [m.name, m.from, m.to, m.phase]),
+    ]);
+    if (force || sig !== faithSig) {
+      faithSig = sig;
+      renderFaithPanel(rep);
+    }
+    for (const c of rep.clans) {
+      const row = el.faithPanel.querySelector(`[data-faith-clan="${c.id}"]`);
+      if (!row) continue;
+      const small = row.querySelector('small');
+      if (small) { const txt = faithClanLine(c); if (small.textContent !== txt) small.textContent = txt; }
+    }
+    const status = el.faithPanel.querySelector('#faithStatus');
+    if (status) {
+      let txt;
+      if (rep.activeFestivals.length) txt = `Festival: ${rep.activeFestivals.map(f => `${f.name} (${f.clanName})`).join(' · ')}`;
+      else if (rep.missionaries.length) txt = `Missionary abroad: ${rep.missionaries.map(m => `${m.name} → ${m.to}`).join(' · ')}`;
+      else if (!rep.faithKnown) txt = 'The old rites are not yet kept';
+      else txt = `${rep.clans.filter(c => c.doctrineName).length}/${rep.clans.length} clans hold a doctrine`;
+      if (status.textContent !== txt) status.textContent = txt;
+    }
+    const notes = el.faithPanel.querySelector('#faithNotes');
+    if (notes) {
+      const txt = `${rep.rites} rites · ${rep.festivalsHeld} festivals · ${rep.conversions} conversions · ${rep.holyWars} holy wars`;
+      if (notes.textContent !== txt) notes.textContent = txt;
     }
   }
 

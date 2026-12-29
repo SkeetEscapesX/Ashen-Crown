@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {
   heightAt, groundHeight, riverX, WATER_Y, WORLD_RADIUS, CLAN_DEFS, STRUCTURES,
   SEASONS, ERA_NAMES, BRAIN_IN, BRAIN_HID, BRAIN_OUT, BRAIN_INPUTS, BRAIN_OUTPUTS,
-  ROYAL_BUILDINGS, ROYAL_UNITS,
+  ROYAL_BUILDINGS, ROYAL_UNITS, FESTIVAL_LAYOUT,
 } from './sim.js';
 
 // ---------------------------------------------------------------------------
@@ -121,6 +121,7 @@ export class AshenRenderer {
     this.arrowPool = [];
     this.mootGroup = null;
     this.mootSpeech = null;
+    this.festivalViews = new Map();
     this.monolithViews = new Map();
     this.selected = null;
     this.selectionIds = new Set();
@@ -1359,6 +1360,90 @@ export class AshenRenderer {
     }
   }
 
+  buildFestivalProps(clanId) {
+    const g = new THREE.Group();
+    const cloth = this.clanMats[clanId]?.banner || this.mats.banner;
+    const addBox = (w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0, cast = true) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.castShadow = cast; m.receiveShadow = true;
+      g.add(m); return m;
+    };
+    const addCyl = (rt, rb, h, mat, x, y, z, seg = 6, rx = 0, ry = 0, rz = 0) => {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+      m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.castShadow = true; m.receiveShadow = true;
+      g.add(m); return m;
+    };
+    const flames = [];
+    const L = FESTIVAL_LAYOUT;
+    for (let i = 0; i < L.drumAngles.length; i++) {
+      const ang = L.drumAngles[i];
+      const x = Math.cos(ang) * L.drumPropRadius, z = Math.sin(ang) * L.drumPropRadius;
+      addCyl(0.34, 0.3, 0.6, this.mats.woodDark, x, 0.48, z, 8);
+      addCyl(0.37, 0.37, 0.06, this.mats.hide, x, 0.8, z, 8);
+      addCyl(0.11, 0.13, 0.08, this.mats.bone, x, 0.84, z, 6);
+      addCyl(0.03, 0.04, 0.95, this.mats.wood, x + Math.cos(ang + 1.2) * 0.36, 0.62, z + Math.sin(ang + 1.2) * 0.36, 4, 0, 0, 0.3);
+    }
+    const fa = L.feastAngle;
+    const tx = Math.cos(fa) * L.tableRadius, tz = Math.sin(fa) * L.tableRadius;
+    addBox(1.55, 0.12, 0.72, this.mats.wood, tx, 0.7, tz);
+    for (const [ox, oz] of [[-0.6, -0.25], [0.6, -0.25], [-0.6, 0.25], [0.6, 0.25]]) addCyl(0.08, 0.1, 0.66, this.mats.woodDark, tx + ox, 0.33, tz + oz, 5);
+    addCyl(0.18, 0.22, 0.3, this.mats.grain, tx - 0.4, 0.91, tz - 0.12, 6);
+    addCyl(0.16, 0.2, 0.28, this.mats.grain, tx - 0.1, 0.9, tz + 0.16, 6);
+    addBox(0.34, 0.18, 0.24, this.mats.hay, tx + 0.36, 0.86, tz, 0, 0.2, 0);
+    addBox(0.42, 0.16, 0.26, this.mats.boar || this.mats.hide, tx + 0.05, 0.86, tz - 0.04, 0, 0.4, 0);
+    addCyl(0.1, 0.12, 0.28, this.mats.clay, tx + 0.62, 0.88, tz + 0.12, 6);
+    for (const ang of [0.15, 4.7]) {
+      const x = Math.cos(ang) * 3.8, z = Math.sin(ang) * 3.8;
+      addCyl(0.045, 0.065, 2.6, this.mats.woodDark, x, 1.3, z, 5);
+      addBox(0.85, 0.07, 0.07, this.mats.wood, x + 0.4, 2.55, z, 0, 0, 0, false);
+      addBox(0.05, 0.8, 0.5, cloth, x + 0.16, 2.2, z, 0, 0, 0, false);
+    }
+    for (const ang of [0.0, 4.95]) {
+      const x = Math.cos(ang) * 2.55, z = Math.sin(ang) * 2.55;
+      addCyl(0.22, 0.3, 0.55, this.mats.stoneDark, x, 0.28, z, 6);
+      addBox(0.42, 0.1, 0.42, this.mats.iron, x, 0.6, z);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.55, 5), this.mats.emberHot);
+      flame.position.set(x, 0.95, z); g.add(flame);
+      const flame2 = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.36, 5), this.mats.ember);
+      flame2.position.set(x, 0.82, z); g.add(flame2);
+      flames.push(flame, flame2);
+    }
+    g.userData.festivalFlames = flames;
+    return g;
+  }
+
+  syncFestivals(dt) {
+    const sim = this.sim;
+    const list = sim.festivals || [];
+    const seen = new Set();
+    for (const f of list) {
+      if (!f.active) continue;
+      seen.add(f.id);
+      let view = this.festivalViews.get(f.id);
+      if (!view) {
+        const group = this.buildFestivalProps(f.clan);
+        this.scene.add(group);
+        view = { group, flames: group.userData.festivalFlames || [] };
+        this.festivalViews.set(f.id, view);
+      }
+      view.group.visible = true;
+      view.group.position.set(f.x, groundHeight(f.x, f.z) + 0.02, f.z);
+      const t = this.clock;
+      view.flames.forEach((fl, i) => {
+        const s = 0.85 + Math.sin(t * 9 + i * 2.1) * 0.16;
+        fl.scale.set(s, s * (0.9 + Math.sin(t * 7 + i) * 0.12), s);
+        fl.rotation.y = t * 2 + i;
+      });
+    }
+    for (const [id, view] of this.festivalViews) {
+      if (seen.has(id)) continue;
+      this.scene.remove(view.group);
+      view.group.traverse(o => { if (o.isMesh && o.geometry) o.geometry.dispose(); });
+      this.festivalViews.delete(id);
+    }
+    void dt;
+  }
+
   syncAgents(dt) {
     const sim = this.sim;
     const t = this.clock;
@@ -1388,8 +1473,12 @@ export class AshenRenderer {
       g.scale.setScalar(gscale);
       g.position.set(a.x, a.y, a.z);
       const walking = a.moving && a.walkSpeed > 0.05;
+      const fest = a.festivalId && sim.festivals ? sim.festivals.find(f => f.id === a.festivalId) : null;
+      const fRole = fest ? a.festivalRole : null;
       const speaking = !!(sim.moot && sim.moot.active && sim.moot.speakerId === a.id && a.mootId);
-      const dancing = sim.danceId === a.id && a.working > 0 && a.action === 'socialize';
+      const drumming = fRole === 'drummer' && a.working > 0;
+      const feasting = fRole === 'feaster' && a.working > 0;
+      const dancing = (sim.danceId === a.id && a.working > 0 && a.action === 'socialize') || (fRole === 'dancer' && a.working > 0);
       let bob = 0;
       pp.legL.rotation.set(0, 0, 0); pp.legR.rotation.set(0, 0, 0);
       pp.armL.rotation.set(0, 0, 0); pp.armR.rotation.set(0, 0, 0);
@@ -1411,6 +1500,22 @@ export class AshenRenderer {
         pp.head.rotation.y = Math.sin(t * 3.7 + a.id) * 0.18;
         pp.head.rotation.x = Math.sin(t * 6.4 + a.id) * 0.06;
         bob = Math.abs(Math.sin(t * 5.2 + a.id)) * 0.03;
+      } else if (drumming) {
+        g.rotation.y = a.facing;
+        const hit = Math.sin(t * 9 + a.id * 1.4);
+        pp.armL.rotation.x = -0.78 + hit * 0.55;
+        pp.armR.rotation.x = -0.78 - hit * 0.55;
+        pp.armL.rotation.z = -0.25; pp.armR.rotation.z = 0.25;
+        pp.head.rotation.y = Math.sin(t * 4.5 + a.id) * 0.08;
+        bob = Math.abs(Math.sin(t * 4.5 + a.id)) * 0.025;
+      } else if (feasting) {
+        g.rotation.y = a.facing;
+        const bite = Math.max(0, Math.sin(t * 3.4 + a.id * 1.7));
+        pp.armR.rotation.x = -0.35 - bite * 1.15;
+        pp.armR.rotation.z = 0.18;
+        pp.armL.rotation.x = -0.35;
+        pp.head.rotation.x = bite * 0.1;
+        bob = Math.sin(t * 2.2 + a.id) * 0.015;
       } else if (dancing) {
         g.rotation.y = a.facing + t * 2.2;
         pp.armL.rotation.z = -1.25 + Math.sin(t * 7 + a.id) * 0.45;
@@ -1419,7 +1524,14 @@ export class AshenRenderer {
         bob = Math.abs(Math.sin(t * 5 + a.id)) * 0.09;
       } else if (a.working > 0) {
         g.rotation.y = a.facing + (a.action === 'socialize' ? Math.sin(t * 2 + a.id) * 0.4 : 0);
-        if (a.action === 'moot') {
+        if (a.action === 'preach') {
+          g.rotation.y = a.facing;
+          const s = Math.sin(t * 5 + a.id * 1.5);
+          pp.armR.rotation.x = -1.25 + s * 0.25; pp.armR.rotation.z = 0.35;
+          pp.armL.rotation.x = -0.55 + Math.cos(t * 4.2 + a.id) * 0.3; pp.armL.rotation.z = -0.3;
+          pp.head.rotation.y = Math.sin(t * 2.8 + a.id) * 0.12;
+          bob = Math.abs(Math.sin(t * 4.6 + a.id)) * 0.025;
+        } else if (a.action === 'moot') {
           g.rotation.y = a.facing + Math.sin(t * 1.2 + a.id) * 0.04;
           pp.armL.rotation.x = -0.18; pp.armR.rotation.x = -0.18;
           bob = Math.sin(t * 1.4 + a.id) * 0.012;
@@ -2281,6 +2393,7 @@ export class AshenRenderer {
     this.syncStructures();
     this.syncAgents(dt);
     this.syncMoot();
+    this.syncFestivals(dt);
     this.syncSelectionVisuals();
     this.syncAnimals();
     this.syncCaravans();
