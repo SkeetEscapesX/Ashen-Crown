@@ -27,10 +27,10 @@ function lerp3(out, a, b, t) { out.r = a.r + (b.r - a.r) * t; out.g = a.g + (b.g
 function rng32(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
 
 const SEASON_PALETTES = [
-  { day: 0x5d7484, dusk: 0x3f4956, night: 0x0c1622, sunDay: 0xffe3b8, sunDusk: 0xff9a5e, hemi: 0x7f96ad, ground: 0x0f0e0c, fog: 0x4d5d6b, water: 0x24424c, trees: [0x11241a, 0x1b3324, 0x2a4730] },
-  { day: 0x627d8c, dusk: 0x45505c, night: 0x0d1724, sunDay: 0xffe8c2, sunDusk: 0xff8d55, hemi: 0x8197ad, ground: 0x11100d, fog: 0x4d6070, water: 0x264651, trees: [0x13281c, 0x1e3827, 0x2e4c33] },
-  { day: 0x6f7278, dusk: 0x51413c, night: 0x0d141f, sunDay: 0xf2c48f, sunDusk: 0xd2754a, hemi: 0x8a8d92, ground: 0x12100c, fog: 0x55585c, water: 0x2c4448, trees: [0x3a3220, 0x5c4524, 0x6f5327] },
-  { day: 0x738294, dusk: 0x3c4a5c, night: 0x0a1220, sunDay: 0xd9e6ff, sunDusk: 0xf0b28f, hemi: 0x8ea2ba, ground: 0x0c0e13, fog: 0x55657a, water: 0x2c4b58, trees: [0x152a28, 0x203d3a, 0x2c4a44] },
+  { day: 0x6b869c, dusk: 0x2e4259, night: 0x08111e, sunDay: 0xffe3b8, sunDusk: 0xff9a5e, hemi: 0x7f9ab8, ground: 0x0d0f0c, fog: 0x3f556b, water: 0x1c3d4a, trees: [0x0f2318, 0x193124, 0x264430] },
+  { day: 0x6f8da2, dusk: 0x32465e, night: 0x091320, sunDay: 0xffe8c2, sunDusk: 0xff8d55, hemi: 0x809bb8, ground: 0x0e100d, fog: 0x405a70, water: 0x1e424f, trees: [0x10271b, 0x1b3626, 0x2a4934] },
+  { day: 0x74909a, dusk: 0x3a4a58, night: 0x08121c, sunDay: 0xf2c48f, sunDusk: 0xd2754a, hemi: 0x8a9aa8, ground: 0x0f110c, fog: 0x4b5a62, water: 0x254544, trees: [0x3a3320, 0x5c4624, 0x6f5427] },
+  { day: 0x7c96ac, dusk: 0x2c425c, night: 0x07101c, sunDay: 0xd9e6ff, sunDusk: 0xf0b28f, hemi: 0x8ea8c4, ground: 0x0a0e14, fog: 0x48607a, water: 0x214552, trees: [0x12282a, 0x1c3b3b, 0x264945] },
 ];
 
 // ---------------------------------------------------------------------------
@@ -89,7 +89,7 @@ function makeGroundTextures(scene, size) {
 }
 
 function makeWoodTextures(scene) {
-  const s = 128;
+  const s = 256;
   const albedo = makeTex(scene, 'woodAlbedo', s, (data) => {
     for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
       const i = (y * s + x) * 4;
@@ -116,7 +116,7 @@ function makeWoodTextures(scene) {
 }
 
 function makeStoneTextures(scene) {
-  const s = 128;
+  const s = 256;
   const albedo = makeTex(scene, 'stoneAlbedo', s, (data) => {
     for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
       const i = (y * s + x) * 4, row = Math.floor(y / 16), off = (row % 2) * 16;
@@ -148,7 +148,7 @@ function makeStoneTextures(scene) {
 }
 
 function makeRoofTextures(scene) {
-  const s = 128;
+  const s = 256;
   const albedo = makeTex(scene, 'roofAlbedo', s, (data) => {
     for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
       const i = (y * s + x) * 4, row = Math.floor(y / 12), course = (y % 12) < 2 ? 0.55 : 1;
@@ -263,9 +263,9 @@ export class AshenRenderer {
     this.realmOverlay = true;
     this.followId = null;
     this.placement = null;
-    this.zoomGoal = this.mobile ? 0.5 : 0.72;
+    this.zoomGoal = this.mobile ? 0.62 : 0.8;
     this.zoom = this.zoomGoal;
-    this.defaultZoom = this.mobile ? 0.5 : 0.72;
+    this.defaultZoom = this.mobile ? 0.62 : 0.8;
     this.target = { x: 0, z: 0 };
     this.targetGoal = { x: 0, z: 0 };
     this.camYaw = Math.PI / 4;
@@ -323,7 +323,8 @@ export class AshenRenderer {
 
   initEngine() {
     this.engine = new B.Engine(this.canvas, true, { preserveDrawingBuffer: false, stencil: true, disableWebGL2Support: false }, true);
-    this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, this.mobile ? 1.35 : 1.6));
+    const cap = this.mobile ? 2.5 : 2;
+    this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, cap));
     this.engine.resize();
   }
 
@@ -390,7 +391,7 @@ export class AshenRenderer {
   }
 
   initTextures() {
-    const gs = this.mobile ? 96 : 128;
+    const gs = this.mobile ? 256 : 384;
     this.groundTex = makeGroundTextures(this.scene, gs);
     this.woodTex = makeWoodTextures(this.scene);
     this.stoneTex = makeStoneTextures(this.scene);
@@ -402,6 +403,9 @@ export class AshenRenderer {
     this.mistTex = makePuffTexture(this.scene, 'mist');
     this.sparkTex = makePuffTexture(this.scene, 'spark');
     this.rainTex = makePuffTexture(this.scene, 'rain');
+    for (const t of [this.groundTex.albedo, this.groundTex.normal, this.groundTex.orm, this.woodTex.albedo, this.woodTex.normal, this.woodTex.orm, this.stoneTex.albedo, this.stoneTex.normal, this.stoneTex.orm, this.roofTex.albedo, this.roofTex.normal, this.roofTex.orm]) {
+      try { t.anisotropicFilteringLevel = 8; } catch (_) { }
+    }
     // Mist texture is stretched across large ground sheets
     this.mistSheetTex = this.makeMistSheetTexture();
   }
@@ -823,6 +827,41 @@ export class AshenRenderer {
     for (const c of defs) {
       const [cx, cz] = c.center;
       this.buildLonghouse(c.id, cx + 4.5, cz - 3.2, 15, 5.2, 7.6, 0.5);
+      this.buildClanPalisade(c.id, cx, cz);
+    }
+  }
+
+  buildClanPalisade(clanId, cx, cz) {
+    const root = new B.TransformNode('palisade_' + clanId, this.scene);
+    root.position.set(cx, 0, cz);
+    const radius = 15.2;
+    const gapA = Math.atan2(cz, cx) || 0.6;
+    const segs = 34;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      let d = Math.abs(Math.atan2(Math.sin(a - gapA), Math.cos(a - gapA)));
+      if (d < 0.27) continue;
+      const x = Math.cos(a) * radius, z = Math.sin(a) * radius;
+      const gy = groundHeight(cx + x, cz + z) - 0.15;
+      const h = 2.3 + ((i * 7) % 5) * 0.28;
+      const tilt = ((i % 3) - 1) * 0.05;
+      this.addCyl(root, this.mats.woodDark, 0.14, 0.3, h, x, gy + h / 2, z, 5, a, tilt * 0.6, tilt);
+      this.addCyl(root, this.mats.wood, 0.01, 0.3, 0.55, x + Math.sin(tilt) * 0.1, gy + h + 0.24, z, 5, a);
+    }
+    // Gate posts and torches flanking the entrance
+    for (const side of [-1, 1]) {
+      const ga = gapA + side * 0.3;
+      const gx = Math.cos(ga) * radius, gz = Math.sin(ga) * radius;
+      const gyd = groundHeight(cx + gx, cz + gz);
+      this.addCyl(root, this.mats.woodDark, 0.24, 0.34, 4.4, gx, gyd + 2.1, gz, 6, ga);
+      const tx = gx + Math.cos(ga) * 0.5, tz = gz + Math.sin(ga) * 0.5;
+      const tgy = groundHeight(cx + tx, cz + tz);
+      const torch = this.addCyl(root, this.mats.woodDark, 0.07, 0.1, 2.7, tx, tgy + 1.35, tz, 5);
+      const fl = this.addCyl(root, this.mats.fire, 0.03, 0.42, 0.75, tx, tgy + 2.85, tz, 5);
+      this.addCyl(root, this.mats.fireHot, 0.02, 0.24, 0.46, tx, tgy + 2.74, tz, 5);
+      const wf = (i => i)(side === -1 ? 1 : 2);
+      this.fires.push({ x: cx + tx, y: tgy + 2.5, z: cz + tz, scale: 0.65, kind: 'torch', flame: fl, viewId: 9100 + wf + (clanId === 'red' ? 10 : clanId === 'ash' ? 20 : 30) });
+      void torch;
     }
   }
 
@@ -867,6 +906,16 @@ export class AshenRenderer {
     this.addSmokeEmitter(new B.Vector3(hWX, gy + 1.25, hWZ), 1.1, 'campfire');
     const houseFireId = 9000 + (clanId === 'red' ? 1 : clanId === 'ash' ? 2 : 3);
     this.fires.push({ x: hWX, y: gy + 0.8, z: hWZ, scale: 1.7, kind: 'house', flame: hFlame, viewId: houseFireId });
+    // Yard clutter: barrels, crates and a stacked woodpile beside the hall
+    this.addCyl(root, this.mats.woodDark, 0.62, 0.72, 1.05, 3.0, 0.52, depth / 2 + 0.8, 8);
+    this.addCyl(root, this.mats.wood, 0.6, 0.7, 1.0, 3.9, 0.5, depth / 2 + 1.4, 8);
+    this.addBox(root, this.mats.wood, 0.95, 0.85, 0.95, -3.4, 0.44, depth / 2 + 1.1, 0.3);
+    this.addBox(root, this.mats.woodDark, 0.8, 0.7, 0.8, -4.2, 0.36, depth / 2 + 0.2, -0.2);
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3 - i; j++) {
+        this.addCyl(root, i % 2 ? this.mats.woodDark : this.mats.wood, 0.2, 0.2, 2.4, -width / 2 + 1.6 + j * 0.22 + i * 0.11, 0.2 + i * 0.19, -depth / 2 - 0.8, 6, 0, 0, Math.PI / 2);
+      }
+    }
     return root;
   }
 
@@ -913,21 +962,21 @@ export class AshenRenderer {
     {
       const dr = rng32(0x51ed9021);
       const centers = CLAN_DEFS.filter(c => !c.hidden).map(c => c.center);
-      for (let i = 0; i < 360; i++) {
-        const a = dr() * Math.PI * 2, rad = 24 + dr() * (WORLD_LIMIT * 0.99 - 24);
+      for (let i = 0; i < 560; i++) {
+        const a = dr() * Math.PI * 2, rad = 21 + dr() * (WORLD_LIMIT * 0.99 - 21);
         const dx = Math.cos(a) * rad, dz = Math.sin(a) * rad;
         const dh = heightAt(dx, dz);
         if (dh < 0.34 || dh < WATER_Y + 0.08) continue;
         if (Math.abs(dx - riverX(dz)) < 4.4) continue;
-        if (centers.some(c => Math.hypot(c[0] - dx, c[1] - dz) < 17)) continue;
-        this.decorTrees.push({ x: dx, y: groundHeight(dx, dz), z: dz, scale: 1.02 + dr() * 0.95 });
+        if (centers.some(c => Math.hypot(c[0] - dx, c[1] - dz) < 16.5)) continue;
+        this.decorTrees.push({ x: dx, y: groundHeight(dx, dz), z: dz, scale: 1.02 + dr() * 1.05 });
       }
     }
     const treeCap = Math.max(1, groups.tree.length + this.decorTrees.length);
     const trunk = makeInstanced('treeTrunk', () => B.MeshBuilder.CreateCylinder('trunk', { diameterTop: 0.2, diameterBottom: 0.42, height: 2.4, tessellation: 6 }, this.scene), this.mats.treeTrunk, treeCap);
-    const layer1 = makeInstanced('pine1', () => B.MeshBuilder.CreateCylinder('pine1', { diameterTop: 0.05, diameterBottom: 2.8, height: 3.2, tessellation: 7 }, this.scene), this.mats.treeDark, treeCap);
-    const layer2 = makeInstanced('pine2', () => B.MeshBuilder.CreateCylinder('pine2', { diameterTop: 0.04, diameterBottom: 2.1, height: 2.6, tessellation: 7 }, this.scene), this.mats.treeMid, treeCap);
-    const layer3 = makeInstanced('pine3', () => B.MeshBuilder.CreateCylinder('pine3', { diameterTop: 0.01, diameterBottom: 1.3, height: 2.0, tessellation: 6 }, this.scene), this.mats.treeLight, treeCap);
+    const layer1 = makeInstanced('pine1', () => B.MeshBuilder.CreateCylinder('pine1', { diameterTop: 0.05, diameterBottom: 2.7, height: 3.3, tessellation: 8 }, this.scene), this.mats.treeDark, treeCap);
+    const layer2 = makeInstanced('pine2', () => B.MeshBuilder.CreateCylinder('pine2', { diameterTop: 0.04, diameterBottom: 2.0, height: 2.9, tessellation: 8 }, this.scene), this.mats.treeMid, treeCap);
+    const layer3 = makeInstanced('pine3', () => B.MeshBuilder.CreateCylinder('pine3', { diameterTop: 0.01, diameterBottom: 1.25, height: 2.6, tessellation: 7 }, this.scene), this.mats.treeLight, treeCap);
     this.treeInstances = { trunk, layers: [layer1, layer2, layer3], matrices: { trunk: new Float32Array(treeCap * 16), layers: [new Float32Array(treeCap * 16), new Float32Array(treeCap * 16), new Float32Array(treeCap * 16)] } };
     // Enable base meshes with thin instance buffers
     trunk.setEnabled(true);
@@ -967,11 +1016,11 @@ export class AshenRenderer {
       }
       B.Matrix.ComposeToRef(scale.set(s, s * hgt, s), q, pos.set(tx, ty, tz), m);
       m.copyToArray(ti.matrices.trunk, i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.98, s * hgt * 1.05, s * 0.98), q, pos.set(tx, ty + 1.6 * s * hgt, tz), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.95, s * hgt * 1.0, s * 0.95), q, pos.set(tx, ty + 1.8 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[0], i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.82, s * hgt * 0.95, s * 0.82), q, pos.set(tx, ty + 2.75 * s * hgt, tz), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.8, s * hgt * 0.95, s * 0.8), q, pos.set(tx, ty + 3.0 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[1], i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.6, s * hgt * 0.85, s * 0.6), q, pos.set(tx, ty + 3.85 * s * hgt, tz), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.58, s * hgt * 0.9, s * 0.58), q, pos.set(tx, ty + 4.1 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[2], i * 16);
     }
     ti.trunk.thinInstanceSetBuffer('matrix', ti.matrices.trunk, 16, false);
@@ -1027,6 +1076,25 @@ export class AshenRenderer {
       plane.visibility = 0;
       this.mistPlanes.push({ plane, mat, tex, height: 2.9 + i * 3.1, phase: i * 1.9, scroll: 0.012 + i * 0.005 });
     }
+    // Hearth embers spiralling up from the nearest fires
+    const embers = new B.ParticleSystem('hearthEmbers', this.mobile ? 70 : 120, this.scene);
+    embers.particleTexture = this.sparkTex;
+    embers.emitter = new B.Vector3(0, 1.5, 0);
+    embers.minEmitBox = new B.Vector3(-0.45, -0.2, -0.45);
+    embers.maxEmitBox = new B.Vector3(0.45, 0.3, 0.45);
+    embers.color1 = new B.Color4(1.0, 0.62, 0.24, 1.0);
+    embers.color2 = new B.Color4(1.0, 0.34, 0.1, 0.85);
+    embers.colorDead = new B.Color4(0.45, 0.14, 0.03, 0);
+    embers.minSize = 0.045; embers.maxSize = 0.14;
+    embers.minLifeTime = 1.1; embers.maxLifeTime = 2.6;
+    embers.emitRate = 0;
+    embers.direction1 = new B.Vector3(-0.45, 1.1, -0.45);
+    embers.direction2 = new B.Vector3(0.55, 2.3, 0.55);
+    embers.minEmitPower = 0.35; embers.maxEmitPower = 1.0;
+    embers.gravity = new B.Vector3(0.12, 0.22, 0.05);
+    embers.blendMode = B.ParticleSystem.BLENDMODE_ONEONE;
+    embers.start();
+    this.emberSystem = embers;
   }
 
   addSmokeEmitter(pos, scale, kind) {
@@ -1218,7 +1286,7 @@ export class AshenRenderer {
     try {
       const dp = new B.DefaultRenderingPipeline('ashenPipeline', true, this.scene, [this.camera]);
       dp.fxaaEnabled = true;
-      dp.samples = 1;
+      dp.samples = this.mobile ? 2 : 4;
       dp.imageProcessingEnabled = true;
       dp.imageProcessing.toneMappingEnabled = true;
       dp.imageProcessing.toneMappingType = B.ImageProcessingConfiguration.TONEMAPPING_ACES;
@@ -1229,6 +1297,7 @@ export class AshenRenderer {
       dp.bloomWeight = 0.5;
       dp.bloomKernel = 48;
       dp.bloomScale = 0.5;
+      try { dp.sharpenEnabled = true; dp.sharpen.edgeAmount = 0.3; dp.sharpen.colorAmount = 1.0; } catch (_) { }
       this.pipeline = dp;
     } catch (e) { console.warn('[Ashen] DefaultRenderingPipeline unavailable', e); }
 
@@ -1887,7 +1956,7 @@ export class AshenRenderer {
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
     this.mobile = w < 760;
-    this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, this.mobile ? 1.35 : 1.6));
+    this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, this.mobile ? 2.5 : 2));
     this.engine.resize();
     this.setCameraFrustum();
     this.scalePost();
@@ -1994,8 +2063,8 @@ export class AshenRenderer {
       tex.vOffset = (tex.vOffset + dt * M.scroll * 0.35) % 1;
       M.plane.position.set(tx + Math.sin(this.clock * 0.04 + M.phase) * 0.5, gy + M.height, tz + Math.cos(this.clock * 0.04 + M.phase) * 0.5);
       M.mat.alpha = mistStrength * (0.8 + 0.2 * Math.sin(this.clock * 0.1 + M.phase));
-      M.mat.diffuseColor.copyFrom(this.scene.fogColor).scaleInPlace(0.9);
-      M.mat.emissiveColor.copyFrom(this.scene.fogColor).scaleInPlace(0.22);
+      M.mat.diffuseColor.copyFrom(c3(0x93a9bf)).scaleInPlace(0.5 + day * 0.35);
+      M.mat.emissiveColor.copyFrom(c3(0x4a607c)).scaleInPlace(0.4 + day * 0.2);
       M.plane.visibility = M.mat.alpha > 0.01 ? 1 : 0;
     }
     if (this.rainSystem) {
@@ -2043,6 +2112,13 @@ export class AshenRenderer {
           l._base = 2.6 * (f.scale || 1);
         } else l._base = 0;
       }
+      if (this.emberSystem) {
+        if (sorted.length && sorted[0].d < 75) {
+          const f = sorted[0].f;
+          this.emberSystem.emitter.set(f.x, f.y + 0.5, f.z);
+          this.emberSystem.emitRate = 20 + (f.scale || 1) * 8;
+        } else this.emberSystem.emitRate = 0;
+      }
     }
     for (const l of this.fireLights) {
       if (l._base) l.intensity = l._base * (0.78 + 0.22 * Math.sin(this.clock * 11 + l.position.x));
@@ -2054,7 +2130,7 @@ export class AshenRenderer {
     if (!this.tiltEl) this.tiltEl = document.getElementById('tiltShift');
     if (!this.tiltEl) return;
     const zoomedOut = 1 - clamp01(this.zoom / 1.15);
-    const blur = clamp(1.0 + zoomedOut * 1.5 + ((this.sim.env && this.sim.env.rain) || 0) * 0.2, 0.9, 2.8);
+    const blur = clamp(0.7 + zoomedOut * 0.8 + ((this.sim.env && this.sim.env.rain) || 0) * 0.1, 0.6, 1.6);
     const key = Math.round(blur * 12);
     if (key === this.tiltKey) return;
     this.tiltKey = key;
