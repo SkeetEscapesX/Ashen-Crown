@@ -208,6 +208,12 @@ function start() {
     if (state.boxSelect) setBoxSelectMode(false);
     closePanels(); hideHint();
   };
+  $('camPreset').onclick = () => {
+    const name = renderer.cycleCameraPreset();
+    if (state.boxSelect) setBoxSelectMode(false);
+    closePanels(); hideHint();
+    flashHint(`Orbiting view: ${name}`);
+  };
   $('toggleRealm').onclick = () => setPanel('realm', !isPanelOpen('realm'));
   $('toggleChronicle').onclick = () => setPanel('chronicle', !isPanelOpen('chronicle'));
   document.querySelectorAll('.collapse-btn').forEach(btn => btn.onclick = () => {
