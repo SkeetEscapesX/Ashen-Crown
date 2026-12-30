@@ -1336,9 +1336,9 @@ export class AshenRenderer {
         flag.position.set(1.06, 4.85, 0); flag.rotation.y = 0.2; flag.parent = root; flag.isPickable = false;
         const dt = new B.DynamicTexture('warLabel_' + w.id, { width: 320, height: 96 }, this.scene, true);
         dt.hasAlpha = true;
-        const mat = new B.StandardMaterial('warLabelMat_' + w.id, this.scene);
+        const mat = this.mats.labelBase.clone('warLabelMat_' + w.id);
         mat.diffuseTexture = dt; mat.emissiveTexture = dt; mat.emissiveColor = B.Color3.White();
-        mat.useAlphaFromDiffuseTexture = true; mat.backFaceCulling = false;
+        mat.opacityTexture = null;
         const plane = B.MeshBuilder.CreatePlane('warLabel', { width: 6.6, height: 1.95, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
         plane.position.set(0, 6.8, 0); plane.billboardMode = B.Mesh.BILLBOARDMODE_ALL; plane.material = mat; plane.parent = root; plane.isPickable = false;
         v = { root, flag, plane, dt, mat, sig: '' };
@@ -1398,9 +1398,9 @@ export class AshenRenderer {
         flagR.position.set(0.9, 4.5, 0); flagR.rotation.y = -0.25; flagR.parent = root; flagR.isPickable = false;
         const dt = new B.DynamicTexture('wedLabel_' + f.id, { width: 360, height: 108 }, this.scene, true);
         dt.hasAlpha = true;
-        const mat = new B.StandardMaterial('wedLabelMat_' + f.id, this.scene);
+        const mat = this.mats.labelBase.clone('wedLabelMat_' + f.id);
         mat.diffuseTexture = dt; mat.emissiveTexture = dt; mat.emissiveColor = B.Color3.White();
-        mat.useAlphaFromDiffuseTexture = true; mat.backFaceCulling = false;
+        mat.opacityTexture = null;
         const plane = B.MeshBuilder.CreatePlane('wedLabel', { width: 7.4, height: 2.2, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
         plane.position.set(0, 6.4, 0); plane.billboardMode = B.Mesh.BILLBOARDMODE_ALL; plane.material = mat; plane.parent = root; plane.isPickable = false;
         v = { root, flagL, flagR, plane, dt, mat, sig: '' };

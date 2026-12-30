@@ -1881,13 +1881,22 @@ export class AshenSim {
         }
       }
     }
-    // A marriage tie keeps trade roads open between the two houses while it stands.
+    // A marriage tie keeps trade roads open and can bring children of both houses.
     for (const m of this.marriages) {
       if (!m.active) continue;
       const key = [m.aClan, m.bClan].sort().join('|');
       const p = this.tradePacts.get(key);
       if (!p) this.tradePacts.set(key, { since: this.time, until: this.time + PACTS_DURATION });
       else if (p.until < this.time + PACTS_DURATION * 0.75) p.until = this.time + PACTS_DURATION;
+      if (m.nextChildAt == null) m.nextChildAt = this.time + 25 + this.rand() * 25;
+      if (this.time >= m.nextChildAt) {
+        m.nextChildAt = this.time + 40 + this.rand() * 35;
+        const a = this.agent(m.a), b = this.agent(m.b);
+        if (a && b && !a.dead && !b.dead && a.sex !== b.sex) {
+          const mother = a.sex === 'f' ? a : b, father = a.sex === 'f' ? b : a;
+          if (mother.spouseId === father.id) this.tryBirth(mother, father);
+        }
+      }
     }
     this.marriageCheckT -= dt;
     if (this.marriageCheckT <= 0) {
@@ -1959,7 +1968,8 @@ export class AshenSim {
       aClan: a.clan, bClan: b.clan, aClanName: ca.name, bClanName: cb.name,
       aRank: this.marriageStatus(a), bRank: this.marriageStatus(b),
       at: this.time, siteId: site.id, siteType: site.type, siteName: STRUCTURES[site.type]?.name || 'the holy ground',
-      active: true, festivalId: null, endedAt: 0, endReason: null, endedBy: null,
+      active: true, festivalId: null, nextChildAt: this.time + 25 + this.rand() * 25,
+      endedAt: 0, endReason: null, endedBy: null,
     };
     this.marriages.push(m);
     a.spouseId = b.id; b.spouseId = a.id;
@@ -1978,8 +1988,9 @@ export class AshenSim {
       `${a.name} of the ${ca.name} and ${b.name} of the ${cb.name} are wed at the ${m.siteName} of the ${hostClan.name}. Drums beat and both houses feast together. Their marriage binds the ${ca.name} and the ${cb.name} in alliance: old quarrels are set aside, trade roads open between them, and neither house may take up arms against the other while the bond stands.`,
       'politics', true));
     if (!first) {
+      const sitePhrase = site.type === 'shrine' ? `at the ${m.siteName} before the standing stones` : `in the hall of the ${m.siteName}`;
       this.log(royal ? 'A Noble Marriage' : 'A Wedding Is Held',
-        `${a.name} of the ${ca.name} and ${b.name} of the ${cb.name} are wed at the ${m.siteName}${site.type === 'shrine' ? ' before the standing stones' : ' in the keep’s hall'}. Feasting follows, and the marriage tie binds their houses in alliance — trade opens between them and war is laid aside while the bond holds.`,
+        `${a.name} of the ${ca.name} and ${b.name} of the ${cb.name} are wed ${sitePhrase}. Feasting follows, and the marriage tie binds their houses in alliance — trade opens between them and war is laid aside while the bond holds.`,
         'politics', royal);
     }
     return m;
@@ -3450,17 +3461,23 @@ export class AshenSim {
     mother.health = Math.max(20, mother.health - 7);
     mother.hunger = Math.min(100, mother.hunger + 8);
     this.addReward(mother, 8, true); this.addReward(father, 6, true);
-    const royalParent = (p) => p && (this.kingId === p.id || this.kingRegentId === p.id || c.leaderId === p.id || c.regentId === p.id || (p.dignity && (p.dignity.heir || p.dignity.crownHeir)));
+    const royalParent = (p) => p && (this.kingId === p.id || this.kingRegentId === p.id || this.clanMap[p.clan]?.leaderId === p.id || this.clanMap[p.clan]?.regentId === p.id || (p.dignity && (p.dignity.heir || p.dignity.crownHeir)));
     const royalBirth = royalParent(mother) || royalParent(father);
+    const fatherClan = this.clanMap[father.clan];
+    const crossHouse = !!fatherClan && father.clan !== mother.clan;
+    const parentLine = crossHouse
+      ? `${mother.name} of the ${c.name} and ${father.name} of the ${fatherClan.name}`
+      : `${mother.name} and ${father.name} of the ${c.name}`;
     const firstBirth = this.first('first_birth', () => {});
     if (firstBirth) {
-      this.log('A Child of the Kin', `${baby.name} is born to ${mother.name} and ${father.name} — the first child of the valley, and the first born with a mind that is neither parent's.`, 'birth', true);
+      this.log('A Child of the Kin', `${baby.name} is born to ${parentLine} — the first child of the valley, and the first born with a mind that is neither parent's.`, 'birth', true);
     } else if (royalBirth) {
-      this.log('A Royal Birth', `${baby.name} is born to ${mother.name} and ${father.name} of the ${c.name}. The clan marks the child as noble-born, and the line of succession stirs.`, 'birth', true);
+      this.log('A Royal Birth', `${baby.name} is born to ${parentLine}. The clan marks the child as noble-born, and the line of succession stirs.${crossHouse ? ' Born of two houses, the child carries a claim through both parents.' : ''}`, 'birth', true);
     } else {
-      this.log('A Birth in the Clan', `${baby.name} is born to ${mother.name} and ${father.name} of the ${c.name}. Another mouth, another pair of hands.`, 'birth');
+      this.log('A Birth in the Clan', `${baby.name} is born to ${parentLine}. Another mouth, another pair of hands.`, 'birth');
     }
     if (c.leaderId === mother.id || c.leaderId === father.id) this.declareHeirFor(c, { quiet: false });
+    if (fatherClan && fatherClan.id !== c.id && fatherClan.leaderId === father.id) this.declareHeirFor(fatherClan, { quiet: false });
     if (this.kingId === mother.id || this.kingId === father.id) this.declareCrownHeir({ quiet: false });
     this.refreshTitles();
     return baby;
