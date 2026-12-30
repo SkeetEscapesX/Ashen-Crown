@@ -556,12 +556,16 @@ export class AshenRenderer {
     this.hemi.specular = c3(0x222222);
 
     this.sun = new B.DirectionalLight('sun', new B.Vector3(-0.4, -1, -0.3), this.scene);
-    this.sun.position = new B.Vector3(40, 62, 34);
+    this.sun.position = new B.Vector3(54, 78, 42);
     this.sun.intensity = 1.5;
     this.sun.diffuse = c3(0xffe2b8);
     this.sun.specular = c3(0xffe8c4);
+    // Fixed cinematic sun angle: shadows never sweep or shimmer as the simulation clock runs
+    this.sunFixedDir = new B.Vector3(-0.55, -0.78, -0.42).normalize();
+    this.sun.direction.copyFrom(this.sunFixedDir);
 
     this.moon = new B.DirectionalLight('moon', new B.Vector3(0.4, -0.7, 0.4), this.scene);
+    this.moon.position = new B.Vector3(-46, 70, -38);
     this.moon.intensity = 0.15;
     this.moon.diffuse = c3(0x6f8cc4);
     this.moon.specular = c3(0x3d5075);
@@ -575,14 +579,13 @@ export class AshenRenderer {
       csm.lambda = 0.86;
       csm.stabilizeCascades = true;
       csm.usePercentageCloserFiltering = true;
-      csm.filteringQuality = this.mobile ? B.ShadowGenerator.QUALITY_LOW : B.ShadowGenerator.QUALITY_MEDIUM;
-      csm.bias = 0.0025;
-      csm.normalBias = 0.025;
+      csm.filteringQuality = B.ShadowGenerator.QUALITY_MEDIUM;
+      csm.bias = 0.0018;
+      csm.normalBias = 0.035;
       csm.shadowMaxZ = 150;
       csm.shadowMinZ = 4;
       csm.autoCalcShadowZBounds = false;
       csm.cascadeBorder = 0.12;
-      csm.penumbraPercent = 0.6;
       csm.depthScale = 60;
       this.csm = csm;
     } else {
@@ -598,7 +601,7 @@ export class AshenRenderer {
       l.diffuse = c3(0xff8c3f);
       l.specular = c3(0xffa050);
       l.intensity = 0;
-      l.range = 17;
+      l.range = 22;
       this.fireLights.push(l);
     }
     this.fireLightTimer = 0;
@@ -1589,7 +1592,7 @@ export class AshenRenderer {
         head.setEnabled(true); head.material = this.mats.skin; head.isPickable = false; head.receiveShadows = true;
         const hood = this.agentTemplates.hood.clone('aho' + a.id);
         hood.setEnabled(true); hood.material = cm.dark; hood.isPickable = false; hood.receiveShadows = true;
-        this.addShadowCaster(body); this.addShadowCaster(head);
+        this.addShadowCaster(body);
         view = { body, head, hood, clan: a.clan };
         this.agentViews.set(a.id, view);
       }
@@ -2031,41 +2034,40 @@ export class AshenRenderer {
         (nightC.b + (duskC.b - nightC.b) * duskK) * (1 - dayK) + dayC.b * dayK,
       );
     }
+    const hour = env.hour != null ? env.hour : 12;
     const cc = this.scene.clearColor;
-    cc.r = sky.r; cc.g = sky.g; cc.b = sky.b; cc.a = 1;
-    const fogC = c3(pal.fog).scale(0.42 + day * 0.42);
+    const fogC = c3(pal.fog).scale(0.52 + day * 0.4);
     if (env.rain > 0.1) fogC.scaleInPlace(1 - env.rain * 0.18);
     if (env.snowCover > 0.05) lerp3(fogC, fogC, c3(0xdfe9f2), Math.min(0.6, env.snowCover * 0.7));
     this.scene.fogColor.copyFrom(fogC);
-    this.scene.fogDensity = 0.005 + (env.rain || 0) * 0.006 + (env.snow || 0) * 0.004 + (env.snowCover > 0.3 ? 0.002 : 0) + night * 0.0015 + (env.seasonIndex === 2 ? 0.002 : 0);
+    // Horizon melts into the fog; the sky above sits slightly darker
+    cc.r = fogC.r * 0.86; cc.g = fogC.g * 0.86; cc.b = fogC.b * 0.88; cc.a = 1;
+    this.scene.fogDensity = 0.0055 + (env.rain || 0) * 0.006 + (env.snow || 0) * 0.004 + (env.snowCover > 0.3 ? 0.002 : 0) + night * 0.0018 + (env.seasonIndex === 2 ? 0.002 : 0);
 
-    // Sun arc & colour
-    const hour = env.hour != null ? env.hour : 12;
-    const t = clamp01((hour - 5.5) / 13);
-    const elev = Math.max(0.12, Math.sin(t * Math.PI) * 1.0);
-    const az = (hour / 24) * Math.PI * 2 + Math.PI * 0.25;
-    const toSun = new B.Vector3(Math.cos(az) * Math.cos(elev * 1.1), Math.sin(elev * 1.1) + 0.25, Math.sin(az) * Math.cos(elev * 1.1)).normalize();
-    this.sun.direction = toSun.scale(-1);
-    this.sun.position.set(this.target.x + toSun.x * 70, toSun.y * 70 + 10, this.target.z + toSun.z * 70);
+    // Fixed-direction sun: intensity and tint follow the time of day, angle stays locked (no shadow shimmer)
+    this.sun.direction.copyFrom(this.sunFixedDir);
     const sunDay = c3(pal.sunDay), sunDusk = c3(pal.sunDusk);
-    const warm = clamp01(1 - Math.abs(day * 2 - 0.35));
-    lerp3(this.sun.diffuse, sunDay, sunDusk, warm * 0.22);
-    this.sun.intensity = Math.max(0.04, day * 2.3 + 0.12 - ((env.rain || 0) + (env.snow || 0)) * 0.3) * (0.82 + (1 - (env.snowCover || 0)) * 0.18);
+    const warm = clamp01(1 - Math.abs(day * 2 - 0.3));
+    lerp3(this.sun.diffuse, sunDay, sunDusk, warm * 0.3);
+    this.sun.intensity = Math.max(0.04, day * 2.35 + 0.12 - ((env.rain || 0) + (env.snow || 0)) * 0.3) * (0.82 + (1 - (env.snowCover || 0)) * 0.18);
     this.hemi.intensity = 0.24 + day * 0.34 + (env.snowCover > 0.2 ? 0.06 : 0) + (env.rain > 0.2 ? 0.05 : 0);
     this.hemi.diffuse.copyFrom(c3(pal.hemi));
     if (this.hemi.groundColor) this.hemi.groundColor.copyFrom(c3(pal.ground));
     this.moon.intensity = 0.38 * night + (env.winter ? 0.04 : 0);
-    this.moon.direction = new B.Vector3(-0.35, -0.7, -0.45);
 
     // Wet PBR: slick mud, soaked stone and rain-darkened timber
-    const slick = clamp01(0.16 + (env.rain || 0) * 0.85 + (env.mud || 0) * 0.6 + (env.seasonIndex === 0 ? 0.08 : 0));
-    this.mats.mud.roughness = clamp(1.0 - slick * 0.46 - (env.snowCover || 0) * 0.16, 0.4, 1.0);
-    this.mats.stone.roughness = clamp(1.0 - slick * 0.42, 0.34, 1.0);
-    this.mats.stoneDark.roughness = clamp(1.0 - slick * 0.42, 0.34, 1.0);
-    this.mats.wood.roughness = clamp(1.0 - slick * 0.26, 0.5, 1.0);
-    this.mats.woodDark.roughness = clamp(0.95 - slick * 0.24, 0.5, 1.0);
-    this.mats.roof.roughness = clamp(1.0 - slick * 0.2, 0.55, 1.0);
-    this.mats.puddle.alpha = clamp01(0.7 + slick * 0.3);
+    const slick = clamp01(0.18 + (env.rain || 0) * 0.85 + (env.mud || 0) * 0.6 + (env.seasonIndex === 0 ? 0.08 : 0));
+    this.mats.mud.roughness = clamp(0.84 - slick * 0.5 - (env.snowCover || 0) * 0.15, 0.3, 1.0);
+    this.mats.mud.environmentIntensity = 0.85 + slick * 0.55;
+    this.mats.stone.roughness = clamp(0.95 - slick * 0.48, 0.28, 1.0);
+    this.mats.stone.environmentIntensity = 0.8 + slick * 0.5;
+    this.mats.stoneDark.roughness = clamp(0.95 - slick * 0.48, 0.28, 1.0);
+    this.mats.stoneDark.environmentIntensity = 0.8 + slick * 0.5;
+    this.mats.wood.roughness = clamp(0.96 - slick * 0.32, 0.45, 1.0);
+    this.mats.wood.environmentIntensity = 0.75 + slick * 0.45;
+    this.mats.woodDark.roughness = clamp(0.93 - slick * 0.28, 0.45, 1.0);
+    this.mats.roof.roughness = clamp(0.96 - slick * 0.24, 0.5, 1.0);
+    this.mats.puddle.alpha = clamp01(0.72 + slick * 0.28);
     this.mats.puddle.roughness = 0.028 + (1 - slick) * 0.02;
     this.mats.mud.albedoColor.set(slick > 0.3 ? 0.8 : 1, slick > 0.3 ? 0.84 : 1, slick > 0.3 ? 0.88 : 1);
     const wetTexShift = 1 - slick * 0.2;
@@ -2099,7 +2101,7 @@ export class AshenRenderer {
     // mist planes and weather emitters follow the diorama focus
     const tx = this.target.x, tz = this.target.z;
     const dawn = hour >= 4 && hour < 9 ? 0.09 : (hour >= 18 && hour < 22 ? 0.07 : 0);
-    const mistStrength = clamp(0.03 + (env.rain || 0) * 0.09 + (env.snow || 0) * 0.055 + night * 0.045 + dawn * 0.35 + (seasonIdx === 2 ? 0.04 : 0), 0.02, 0.15);
+    const mistStrength = clamp(0.04 + (env.rain || 0) * 0.1 + (env.snow || 0) * 0.06 + night * 0.055 + dawn * 0.45 + (seasonIdx === 2 ? 0.045 : 0), 0.025, 0.18);
     const gy = groundHeight(tx, tz);
     for (const M of this.mistPlanes || []) {
       const tex = M.tex;
@@ -2153,7 +2155,7 @@ export class AshenRenderer {
         if (i < sorted.length && sorted[i].d < 78) {
           const f = sorted[i].f;
           l.position.set(f.x, f.y + 0.5, f.z);
-          l._base = 2.6 * (f.scale || 1);
+          l._base = 4.2 * (f.scale || 1);
         } else l._base = 0;
       }
       if (this.emberSystem) {
@@ -2231,7 +2233,7 @@ export class AshenRenderer {
     this.syncSelectionVisuals();
 
     this.resourceTimer -= dt;
-    if (this.resourceTimer <= 0) { this.resourceTimer = 1.6; this.updateResourceInstances(); }
+    if (this.resourceTimer <= 0) { this.resourceTimer = 2.2; this.updateResourceInstances(); }
     this.slowTimer -= dt;
     if (this.slowTimer <= 0) { this.slowTimer = 1.2; this.syncWarbands(); this.syncCaravans(); }
     this.borderTimer -= dt;
