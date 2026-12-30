@@ -1,5 +1,5 @@
 import {
-  AshenSim, TECHS, TECH_ORDER, STRUCTURES, CLAN_DEFS, WEAPONS, ERA_NAMES, DAY_LENGTH,
+  AshenSim, TECHS, TECH_ORDER, INVENTIONS, STRUCTURES, CLAN_DEFS, WEAPONS, ERA_NAMES, DAY_LENGTH,
   BRAIN_IN, BRAIN_HID, BRAIN_OUT, BRAIN_INPUTS, BRAIN_OUTPUTS, BRAIN_ACTIONS, SEASONS,
   ROYAL_BUILDINGS, ROYAL_UNITS, royalUpgradeCost, royalUpgradeTime, CAMPAIGN_CENTURIES,
 } from './sim.js';
@@ -15,6 +15,7 @@ const ACTION_TEXT = {
   socialize: 'seeking company or ritual', build: 'raising a structure', craft: 'tinkering toward a discovery',
   attack: 'hunting, fighting or raiding', flee: 'fleeing danger', move: 'marching under orders', idle: 'standing idle', dead: 'deceased',
   tend: 'tending the herd and pen', moot: 'holding council at the moot', preach: 'preaching a doctrine abroad',
+  study: 'working at a calling', teach: 'teaching a craft abroad',
 };
 const STRUCT_DESC = {
   campfire: 'A ring of stones, dry tinder and stubborn flame. It is the first architecture of safety: warmth, cooked meat and a place to speak laws aloud.',
@@ -30,8 +31,13 @@ const STRUCT_DESC = {
   bridge: 'A timber bridge across the central river, joining the western and eastern paths and making the frontier crossing passable in every season.',
   frontier_market: 'Neutral stalls beside the crossing where no clan banner flies. Here the kin-bands barter surplus flint and timber and measure one another in peace.',
   stone_circle: 'An older ring of standing stones at the heart of the neutral buffer. No clan owns it, yet every clan reads its runes.',
+  mill: 'A tall mill tower with canvas sails and a heavy grinding stone. Grain from the clan’s fields is turned into flour here, making every harvest go further.',
+  waterwheel: 'A great timber wheel set turning beside a dug millrace. Its steady strength lends itself to hauling and craft, and the clan’s work moves to its rhythm.',
+  infirmary: 'A clean longhouse with herb beds, boiled water and straw pallets. Healers tend the sick and hurt here, and fevers are given less room to spread.',
+  library: 'A quiet hall of timber and stone filled with scrolls, tablets and star-charts. Scholars gather here, and every invention comes sooner for it.',
 };
 const TRADE_LABELS = { food: 'grain', iron: 'iron', hide: 'hides' };
+const knowledgeName = id => TECHS[id]?.name || INVENTIONS[id]?.name || id;
 function goodsText(goods) {
   const parts = [];
   for (const g of ['food', 'iron', 'hide']) {
@@ -115,7 +121,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
-    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warsPanel: $('warsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), faithPanel: $('faithPanel'), economyPanel: $('economyPanel'),
+    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warsPanel: $('warsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), faithPanel: $('faithPanel'), inventionsPanel: $('inventionsPanel'), economyPanel: $('economyPanel'),
     campaignModal: $('campaignModal'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
@@ -684,7 +690,12 @@ function start() {
       const h = s.herderId ? sim.agent(s.herderId) : null;
       extra = `<div><span>Herd</span><b>${s.oxen || 0} oxen · ${s.boars || 0} boars</b></div><div><span>Yoked oxen</span><b>${Math.min(2, s.oxen || 0)}</b></div><div><span>Herder</span><b>${h && !h.dead ? esc(h.name) : 'None'}${s.tended ? ' · tending' : ''}</b></div>`;
     } else if (s.built && s.type === 'farm') {
-      extra = `<div><span>Plough</span><b>${s.plough ? 'Ploughed by ox team' : (sim.knows.has('husbandry') && sim.knows.has('masonry') ? 'Being upgraded' : 'Not yet ploughed')}</b></div>`;
+      const rotated = sim.clanKnowsInvention ? sim.clanKnowsInvention(s.clan, 'crop_rotation') : false;
+      extra = `<div><span>Plough</span><b>${s.plough ? 'Ploughed by ox team' : (sim.knows.has('husbandry') && sim.knows.has('masonry') ? 'Being upgraded' : 'Not yet ploughed')}</b></div><div><span>Cropping</span><b>${rotated ? 'Crop rotation' : 'Single crop'}</b></div>`;
+    } else if (s.built && ['mill', 'waterwheel', 'infirmary', 'library'].includes(s.type)) {
+      const invId = STRUCTURES[s.type]?.invention;
+      const def = invId ? INVENTIONS[invId] : null;
+      extra = `<div><span>Invention</span><b>${esc(def ? def.name : 'Clan craft')}</b></div><div><span>Effect</span><b>${esc(def ? def.unlock : '')}</b></div>`;
     }
     el.placeMeta.innerHTML = `
       <div><span>Status</span><b>${s.built ? 'Complete' : Math.round(s.progress * 100) + '% built'}</b></div>
@@ -735,6 +746,8 @@ function start() {
     if (a.warbandId && a.warbandRole) return a.warbandRole === 'archer' ? 'WARBAND ARCHER' : a.warbandRole === 'leader' ? 'WARBAND LEADER' : 'WARBAND SHIELD';
     if (a.missionary) return 'MISSIONARY';
     if (a.clanRole === 'herder' && !a.warbandId) return 'HERDER';
+    if (a.masterMission) return 'WANDERING MASTER';
+    if (a.calling) return a.calling === 'scholar' ? 'SCHOLAR' : a.calling === 'artisan' ? 'ARTISAN' : 'HEALER';
     if (a.royalTroop && a.unitType && ROYAL_UNITS[a.unitType]) return ROYAL_UNITS[a.unitType].name.toUpperCase();
     if (a.clan === 'outlaw') return 'OUTLAW';
     if (a.age < 16) return 'CHILD';
@@ -779,7 +792,12 @@ function start() {
     el.inspector.classList.toggle('royal', !a.dead && !!(dg.highKing || dg.chief || dg.crownHeir));
     const sexWord = a.sex === 'f' ? 'Woman' : 'Man';
     const status = a.dead ? `Dead — ${a.deathCause}` : a.infection > 0 ? 'Fevered' : (royalLabel(a) || (a.age < 16 ? 'Child' : 'Clanfolk'));
-    el.inspSub.textContent = `${clan.name} · ${sexWord} · ${status} · ${a.weapon ? WEAPONS[a.weapon].name : 'bare hands'}`;
+    const callingWord = a.masterMission ? 'Wandering master' : a.calling ? (a.calling === 'scholar' ? 'Scholar' : a.calling === 'artisan' ? 'Artisan' : 'Healer') : '';
+    const callSite = a.callingAt ? sim.structures.find(s => s.id === a.callingAt) : null;
+    const callBit = a.masterMission
+      ? ` · Wandering master to ${esc(sim.clanMap[a.masterMission.toClan]?.name || 'a neighbouring clan')}`
+      : callingWord ? ` · ${callingWord}${callSite ? ` at the ${esc(STRUCTURES[callSite.type]?.name || callSite.type)}` : ''}` : '';
+    el.inspSub.textContent = `${clan.name} · ${sexWord} · ${status}${callBit} · ${a.weapon ? WEAPONS[a.weapon].name : 'bare hands'}`;
     // --- Mind tab
     if (state.tab === 'mind') {
       const d = [
@@ -811,11 +829,14 @@ function start() {
       const inv = a.inv;
       const spouse = a.spouseId ? sim.agent(a.spouseId) : null;
       const wedLine = spouse && !spouse.dead ? ` · Wed to <strong>${esc(spouse.name)}</strong> of the ${esc(clanOfA(spouse).name)}` : (a.widowedAt ? ' · Widowed' : '');
+      const discNames = (a.discoveries || []).map(d => knowledgeName(d.id));
+      const discLine = discNames.length ? `<br>Discoveries: <strong>${esc(discNames.join(', '))}</strong>` : '';
+      const callLine = callingWord ? `<br>Calling: <strong>${esc(callingWord)}</strong>${callSite ? ` at the ${esc(STRUCTURES[callSite.type]?.name || callSite.type)}` : ''}` : '';
       el.gearList.innerHTML = `
         <strong>${a.weapon ? WEAPONS[a.weapon].name : 'Bare hands'}</strong>${a.armor ? ' · iron chest-plate' : ''}${a.cloak ? ' · hide cloak' : ''}<br>
         Scars: <strong>${a.scars}</strong> · Kills: <strong>${a.kills}</strong> · Children: <strong>${a.children.length}</strong>${wedLine}<br>
         Larder: <strong>${inv.food.toFixed(1)}</strong> grain · <strong>${inv.wood.toFixed(1)}</strong> wood · <strong>${inv.stone.toFixed(1)}</strong> stone<br>
-        <strong>${inv.iron.toFixed(1)}</strong> iron · <strong>${inv.clay.toFixed(1)}</strong> clay · <strong>${inv.hide.toFixed(1)}</strong> hide
+        <strong>${inv.iron.toFixed(1)}</strong> iron · <strong>${inv.clay.toFixed(1)}</strong> clay · <strong>${inv.hide.toFixed(1)}</strong> hide${callLine}${discLine}
         <span class="tagline">${a.dead ? 'Died of ' + esc(a.deathCause) + ' · ' : ''}Generation ${a.generation}${a.isFounder ? ' · First Waking' : ''}</span>`;
     } else if (state.tab === 'lineage') {
       syncFamilyView(a);
@@ -1358,7 +1379,7 @@ function start() {
       const tick = pAvg != null ? `<s style="left:${(Math.max(0, Math.min(1, pAvg)) * 100).toFixed(1)}%"></s>` : '';
       html.push(`<div class="trait-row"><div class="trait-top"><span>${label}</span><b>${Math.round(value * 100)}${driftHtml}</b></div><div class="trait-meter"><i style="width:${(Math.max(0, Math.min(1, value)) * 100).toFixed(1)}%"></i>${tick}</div></div>`);
     }
-    const disc = a.discoveries.length ? a.discoveries.map(d => TECHS[d.id]?.name || d.id).join(', ') : '';
+    const disc = a.discoveries.length ? a.discoveries.map(d => knowledgeName(d.id)).join(', ') : '';
     if (disc) html.push(`<p class="trait-note" style="margin-top:3px">Discoveries: ${esc(disc)}</p>`);
     el.traitInheritance.innerHTML = html.join('');
   }
@@ -1480,6 +1501,7 @@ function start() {
     updateWarbandsPanel();
     updateLawsPanel();
     updateFaithPanel();
+    updateInventionsPanel();
     el.statPop.textContent = sum.pop;
     el.statFood.textContent = sum.totalFood;
     el.statStructures.textContent = sum.structures + (sum.sites ? `+${sum.sites}` : '');
@@ -2501,6 +2523,61 @@ function start() {
     const notes = el.faithPanel.querySelector('#faithNotes');
     if (notes) {
       const txt = `${rep.rites} rites · ${rep.festivalsHeld} festivals · ${rep.conversions} conversions · ${rep.holyWars} holy wars`;
+      if (notes.textContent !== txt) notes.textContent = txt;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scholars & clan inventions panel
+  // ---------------------------------------------------------------------------
+  let inventionsSig = null;
+
+  function renderInventionsPanel(rep) {
+    const rows = rep.clans.map(c => {
+      const chips = c.inventions.length
+        ? c.inventions.map(i => `<span class="inv-chip">${esc(i.name)}</span>`).join('')
+        : '<span class="inv-chip none">No inventions yet</span>';
+      const res = c.research
+        ? `Researching ${c.research.name} · ${c.research.progress}%`
+        : (c.inventions.length >= rep.totalTypes ? 'All knowledge mastered' : 'Awaiting a scholar’s spark');
+      const ct = c.callings.counts;
+      const names = [...c.callings.scholar, ...c.callings.artisan, ...c.callings.healer].map(x => x.name);
+      const callingLine = `${ct.scholar} scholar${ct.scholar === 1 ? '' : 's'} · ${ct.artisan} artisan${ct.artisan === 1 ? '' : 's'} · ${ct.healer} healer${ct.healer === 1 ? '' : 's'}${names.length ? ` · ${names.slice(0, 3).join(', ')}` : ''}`;
+      return `<div class="inv-clan" data-inv-clan="${c.id}"><i class="clan-swatch" style="--tint:${c.tint}"></i><div class="inv-clan-body"><div class="inv-clan-top"><strong>${esc(c.name)}</strong><span class="inv-count">${c.knownCount}/${rep.totalTypes}</span></div><div class="inv-chips">${chips}</div><small>${esc(res)} · ${esc(callingLine)}</small></div></div>`;
+    }).join('');
+    el.inventionsPanel.innerHTML = `
+      <div class="inventions-head"><span class="eyebrow">Scholars &amp; Inventions</span><span class="inventions-status" id="inventionsStatus"></span></div>
+      <div class="inventions-list">${rows}</div>
+      <div class="inventions-notes" id="inventionsNotes"></div>`;
+  }
+
+  function updateInventionsPanel(force = false) {
+    if (!el.inventionsPanel) return;
+    const rep = sim.inventionReport();
+    const sig = JSON.stringify([
+      rep.knownTypes, rep.totalKnown, rep.activeMasters,
+      rep.clans.map(c => [
+        c.id, c.knownCount, c.research ? [c.research.id, c.research.progress] : null,
+        c.callings.counts, c.callings.scholar.map(x => x.name), c.callings.artisan.map(x => x.name), c.callings.healer.map(x => x.name),
+        c.masters.map(m => [m.name, m.toClan, m.invention]),
+      ]),
+    ]);
+    if (force || sig !== inventionsSig) {
+      inventionsSig = sig;
+      renderInventionsPanel(rep);
+    }
+    const status = el.inventionsPanel.querySelector('#inventionsStatus');
+    if (status) {
+      let txt = rep.knownTypes ? `${rep.knownTypes}/${rep.totalTypes} inventions known` : 'No inventions yet';
+      if (rep.activeMasters) txt += ` · ${rep.activeMasters} wandering master${rep.activeMasters === 1 ? '' : 's'}`;
+      if (status.textContent !== txt) status.textContent = txt;
+    }
+    const notes = el.inventionsPanel.querySelector('#inventionsNotes');
+    if (notes) {
+      const masters = rep.clans.flatMap(c => c.masters.map(m => `${m.name} → ${m.toClan} (${m.invention})`));
+      const txt = masters.length
+        ? `Wandering masters: ${masters.slice(0, 2).join(' · ')}`
+        : `${rep.totalKnown} clan discoveries known across the valley · knowledge spreads by trade, festival and wandering masters`;
       if (notes.textContent !== txt) notes.textContent = txt;
     }
   }

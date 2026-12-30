@@ -50,7 +50,7 @@ canvas#stage:active{cursor:grabbing}
 .panel-head{display:flex;align-items:center;justify-content:space-between;padding:11px 14px 9px;border-bottom:1px solid var(--line-soft);font-family:var(--display);font-size:10px;font-weight:600;letter-spacing:.18em;color:var(--gold-bright);background:linear-gradient(180deg,rgba(201,162,92,.1),rgba(201,162,92,.02))}
 .collapse-btn{width:22px;height:22px;border-radius:6px;color:var(--bone-dim);font-family:var(--mono);font-size:14px;line-height:1;display:grid;place-items:center;border:1px solid var(--line-soft);transition:color .2s,background .2s}
 .collapse-btn:hover{color:var(--bone);background:rgba(201,162,92,.15)}
-.panel.collapsed .era-block,.panel.collapsed .stat-grid,.panel.collapsed .clan-list,.panel.collapsed .trade-ledger,.panel.collapsed .holdings-panel,.panel.collapsed .wars-panel,.panel.collapsed .economy-panel,.panel.collapsed .warbands-panel,.panel.collapsed .laws-panel,.panel.collapsed .faith-panel,.panel.collapsed .omen-line,.panel.collapsed .diplomacy-meter,.panel.collapsed .chronicle-list{display:none}
+.panel.collapsed .era-block,.panel.collapsed .stat-grid,.panel.collapsed .clan-list,.panel.collapsed .trade-ledger,.panel.collapsed .holdings-panel,.panel.collapsed .wars-panel,.panel.collapsed .economy-panel,.panel.collapsed .warbands-panel,.panel.collapsed .laws-panel,.panel.collapsed .faith-panel,.panel.collapsed .inventions-panel,.panel.collapsed .omen-line,.panel.collapsed .diplomacy-meter,.panel.collapsed .chronicle-list{display:none}
 .panel.collapsed{max-height:42px;width:auto;min-width:136px;background:rgba(11,14,20,.78)}
 .panel.collapsed .panel-head{border-bottom:0;padding:11px 12px 10px 14px;gap:16px}
 
@@ -346,7 +346,7 @@ canvas#stage:active{cursor:grabbing}
 /* ---------- Feudal holdings & fealty ---------- */
 .realm-panel{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .realm-panel.collapsed{overflow:hidden}
-.realm-panel .clan-list,.realm-panel .trade-ledger,.realm-panel .holdings-panel,.realm-panel .wars-panel,.realm-panel .warbands-panel,.realm-panel .laws-panel,.realm-panel .faith-panel{flex:none;max-height:none;min-height:0;overflow:visible}
+.realm-panel .clan-list,.realm-panel .trade-ledger,.realm-panel .holdings-panel,.realm-panel .wars-panel,.realm-panel .warbands-panel,.realm-panel .laws-panel,.realm-panel .faith-panel,.realm-panel .inventions-panel{flex:none;max-height:none;min-height:0;overflow:visible}
 .holdings-panel{flex:0 1 auto;min-height:64px;max-height:220px;overflow-y:auto;scrollbar-width:thin;border-bottom:1px solid var(--line-soft);background:rgba(7,10,15,.18)}
 .holdings-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:9px 14px 5px}
 .holdings-title{min-width:0}
@@ -403,7 +403,7 @@ canvas#stage:active{cursor:grabbing}
 .hold-tax button:disabled{opacity:.4}
 @media (max-width:780px){
   body.show-realm .realm-panel{display:block;max-height:62dvh;overflow-y:auto;scrollbar-width:thin}
-  body.show-realm .realm-panel .clan-list,body.show-realm .realm-panel .trade-ledger,body.show-realm .realm-panel .holdings-panel,body.show-realm .realm-panel .wars-panel,body.show-realm .realm-panel .warbands-panel,body.show-realm .realm-panel .laws-panel,body.show-realm .realm-panel .faith-panel{max-height:none;overflow:visible;min-height:0;flex:none}
+  body.show-realm .realm-panel .clan-list,body.show-realm .realm-panel .trade-ledger,body.show-realm .realm-panel .holdings-panel,body.show-realm .realm-panel .wars-panel,body.show-realm .realm-panel .warbands-panel,body.show-realm .realm-panel .laws-panel,body.show-realm .realm-panel .faith-panel,body.show-realm .realm-panel .inventions-panel{max-height:none;overflow:visible;min-height:0;flex:none}
   .holding-actions{gap:3px}
   .hold-btn{height:26px}
   .hold-select{height:26px}
@@ -692,6 +692,25 @@ canvas#stage:active{cursor:grabbing}
 .faith-doctrine.none{color:var(--muted)}
 .faith-clan-body small{font-family:var(--mono);font-size:6px;line-height:1.45;color:var(--bone-dim)}
 .faith-notes{margin-top:5px;padding-top:5px;border-top:1px solid rgba(255,255,255,.05);font-family:var(--mono);font-size:5.8px;letter-spacing:.03em;color:var(--muted)}
+
+/* ---------- Scholars & clan inventions ---------- */
+.realm-panel .inventions-panel{flex:none;max-height:none;overflow:visible}
+.inventions-panel{padding:9px 14px 10px;border-bottom:1px solid var(--line-soft);background:linear-gradient(180deg,rgba(144,120,188,.06),rgba(7,10,15,.18))}
+.inventions-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px}
+.inventions-status{font-family:var(--mono);font-size:6px;letter-spacing:.03em;color:var(--muted);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62%}
+.inventions-list{display:flex;flex-direction:column;gap:4px}
+.inv-clan{display:flex;align-items:flex-start;gap:6px;padding:4px 0;border-top:1px solid rgba(255,255,255,.045)}
+.inv-clan:first-child{border-top:0}
+.inv-clan .clan-swatch{width:8px;height:8px;flex:none;margin:3px 0 0}
+.inv-clan-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.inv-clan-top{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+.inv-clan-top strong{font-family:var(--display);font-size:9px;font-weight:600;letter-spacing:.04em;color:var(--bone);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inv-count{font-family:var(--mono);font-size:6px;letter-spacing:.04em;color:#cbb8e8;white-space:nowrap}
+.inv-chips{display:flex;flex-wrap:wrap;gap:3px}
+.inv-chip{padding:1px 4px;border-radius:4px;border:1px solid rgba(170,145,220,.3);background:rgba(144,120,188,.13);font-family:var(--mono);font-size:5.8px;letter-spacing:.02em;color:#d9cdf0}
+.inv-chip.none{border-color:var(--line-soft);background:transparent;color:var(--muted)}
+.inv-clan-body small{font-family:var(--mono);font-size:6px;line-height:1.45;color:var(--bone-dim)}
+.inventions-notes{margin-top:5px;padding-top:5px;border-top:1px solid rgba(255,255,255,.05);font-family:var(--mono);font-size:5.8px;letter-spacing:.03em;color:var(--muted)}
 
 /* ---------- RTS selection, health bars & command card ---------- */
 .select-box{position:fixed;z-index:24;border:1px solid rgba(236,208,141,.9);background:rgba(201,162,92,.14);box-shadow:inset 0 0 0 1px rgba(0,0,0,.35);pointer-events:none;border-radius:2px}

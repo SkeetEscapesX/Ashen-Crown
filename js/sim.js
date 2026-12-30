@@ -315,6 +315,52 @@ export const TECHS = {
 };
 export const TECH_ORDER = ['fire', 'tools', 'masonry', 'pottery', 'farming', 'hunting', 'husbandry', 'law', 'faith', 'smelting', 'forging', 'warband'];
 
+// Advanced inventions belong to individual clans and spread between them by
+// trade, festivals and wandering masters instead of unlocking everywhere at once.
+export const INVENTIONS = {
+  crop_rotation: {
+    name: 'Crop Rotation', title: 'Fields Turned in Season', reqTech: ['farming'], kind: 'upgrade',
+    unlock: 'All clan farms take up a richer rotation of crops',
+    text: 'The same field is sown with different crops in turn, resting the soil and bringing a second harvest from the same rows.',
+  },
+  mills: {
+    name: 'Grain Mills', title: 'The Mill Turns', reqTech: ['farming', 'masonry'], structure: 'mill',
+    unlock: 'Unlocks the grain mill in clan settlements',
+    text: 'A heavy millstone and canvas sails grind grain into flour, so a clan that mills its harvest grows fat through the winter.',
+  },
+  waterwheels: {
+    name: 'Waterwheels', title: 'The Waterwheel Turns', reqTech: ['masonry', 'tools'], structure: 'waterwheel',
+    unlock: 'Unlocks the waterwheel in clan settlements',
+    text: 'A great timber wheel turns beside a dug millrace, lending its strength to hauling, building and craft.',
+  },
+  infirmaries: {
+    name: 'Infirmaries', title: 'A House of Healing', reqTech: ['faith', 'hunting'], structure: 'infirmary',
+    unlock: 'Unlocks the infirmary in clan settlements',
+    text: 'Clean beds, boiled water, herb poultices and steady hands give the sick and wounded a house of healing instead of cold fate.',
+  },
+  stone_roads: {
+    name: 'Stone Roads', title: 'Stone Underfoot', reqTech: ['masonry', 'tools'], kind: 'upgrade',
+    unlock: 'Paves clan roads with stone and speeds hauling and trade',
+    text: 'Cobbled ways are laid between the halls, workshops and stores. Carts roll easier and every load travels farther for the same sweat.',
+  },
+  libraries: {
+    name: 'Libraries', title: 'A House of Scrolls', reqTech: ['faith', 'masonry'], structure: 'library',
+    unlock: 'Unlocks the library in clan settlements',
+    text: 'Scrolls, tablets and star-charts are gathered under one roof, where scholars build on each other’s work instead of beginning from nothing.',
+  },
+};
+export const INVENTION_ORDER = ['crop_rotation', 'mills', 'waterwheels', 'infirmaries', 'stone_roads', 'libraries'];
+const CLAN_INVENTION_PREF = {
+  red: ['crop_rotation', 'mills', 'stone_roads', 'waterwheels', 'infirmaries', 'libraries'],
+  ash: ['libraries', 'waterwheels', 'mills', 'infirmaries', 'stone_roads', 'crop_rotation'],
+  stag: ['infirmaries', 'stone_roads', 'crop_rotation', 'mills', 'waterwheels', 'libraries'],
+};
+const CALLING_STATIONS = {
+  scholar: ['library', 'keep', 'shrine', 'workshop'],
+  artisan: ['workshop', 'keep'],
+  healer: ['infirmary', 'shrine', 'keep'],
+};
+
 export const STRUCTURES = {
   campfire: { name: 'campfire', needs: { wood: 2, stone: 1 }, radius: 1.8, req: ['fire'], title: 'A Hearth is Built', text: 'The first clan fire crackles inside its ring of stones.', lights: true, warm: 7 },
   market: { name: 'market stall', needs: { wood: 3, stone: 1 }, radius: 2.3, req: [], title: 'A Market Stall Rises', text: 'A timber counter under a patched awning, where grain, iron and hides change hands.', },
@@ -326,6 +372,10 @@ export const STRUCTURES = {
   wall: { name: 'palisade', needs: { stone: 4, wood: 2 }, radius: 2.9, req: ['masonry'], title: 'A Wall is Raised', text: 'Sharpened stakes and rough stone bite into the earth to guard the clan.', },
   shrine: { name: 'shrine', needs: { stone: 3, wood: 1 }, radius: 2.4, req: ['faith'], title: 'A Shrine of Standing Stones', text: 'A ring of stones and a pole of offerings face the old runes.', lights: true, warm: 4 },
   keep: { name: 'stone keep', needs: { stone: 8, wood: 4, iron: 2 }, radius: 3.4, req: ['masonry', 'forging', 'faith'], title: 'A Stone Keep Stands', text: 'Mortared stone rises above the palisade, with arrow slits and a banner on its crown.', lights: true, warm: 8 },
+  mill: { name: 'grain mill', needs: { wood: 5, stone: 3, iron: 1 }, radius: 3.0, req: ['farming', 'masonry'], invention: 'mills', title: 'A Mill Is Raised', text: 'Timber sails and a heavy millstone rise above the settlement. Grain will be ground to flour, and the clan’s harvest will go further.', lights: true, warm: 3 },
+  waterwheel: { name: 'waterwheel', needs: { wood: 6, stone: 2, iron: 1 }, radius: 2.8, req: ['masonry', 'tools'], invention: 'waterwheels', title: 'The Wheel Turns', text: 'A great timber waterwheel is set on its axle beside a dug millrace, turning the clan’s hauling and craft to its rhythm.' },
+  infirmary: { name: 'infirmary', needs: { wood: 5, stone: 3, clay: 1 }, radius: 3.0, req: ['faith', 'hunting'], invention: 'infirmaries', title: 'A House of Healing', text: 'A clean longhouse with herb beds and straw pallets is raised for the sick and hurt. Healers tend the wounded here, and fevers are given less room to spread.', lights: true, warm: 5 },
+  library: { name: 'library', needs: { wood: 4, stone: 4, iron: 1 }, radius: 3.2, req: ['faith', 'masonry'], invention: 'libraries', title: 'A House of Scrolls', text: 'A quiet hall of timber and stone is set aside for scrolls, tablets and study. Scholars gather here, and every discovery comes sooner for it.', lights: true, warm: 5 },
   bridge: { name: 'river bridge', needs: {}, radius: 4.6, req: [], title: 'The River Bridge', text: 'A timber bridge crosses the central river, linking the western and eastern paths.' },
   frontier_market: { name: 'frontier market', needs: {}, radius: 3.6, req: [], title: 'The Frontier Market', text: 'Neutral ground beside the crossing, where clans may barter surplus flint and timber.' },
   stone_circle: { name: 'neutral stone circle', needs: {}, radius: 4.4, req: [], title: 'The Neutral Stone Circle', text: 'Older than the clans, the central standing stones belong to no banner.' },
@@ -567,6 +617,12 @@ export class AshenSim {
     this.weather = { precip: 0, precipTarget: 0, nextChange: 18, droughtT: 0, bountyT: 0, mud: 0 };
     this.knows = new Set();
     this.knowledge = new Map(); // id -> { discovererId, clan, time, discoveries }
+    this.inventions = new Map(); // `${clanId}|${inventionId}` -> { clanId, id, at, method, sourceClan, by }
+    this.research = new Map(); // clanId -> { id, progress, bestAgentId }
+    this.callingT = 1.5 + this.rand() * 1.5;
+    this.inventionSpreadT = 25 + this.rand() * 20;
+    this.masterCheckT = 18 + this.rand() * 14;
+    this.masterSeq = 0;
     this.milestones = new Set();
     this.events = [];
     this.eventId = 0;
@@ -918,6 +974,7 @@ export class AshenSim {
       title: '', deadTitle: '', cult: null, outlawT: 0,
       dignity: { highKing: false, chief: false, crownHeir: false, heir: false, regent: false, claimant: false },
       unitType: null, royalTroop: false, clanRole: null, herderOf: null,
+      calling: null, callingAt: null, callingSince: 0, masterMission: null,
       warbandId: null, warbandRole: null, shield: false,
       mootId: null, exiled: false, robberies: 0, festivalId: null, festivalRole: null, missionary: null,
       spouseId: null, marriageId: null, marriedAt: 0, widowedAt: 0, courtCd: 0,
@@ -1223,7 +1280,10 @@ export class AshenSim {
   }
 
   clanHaulMult(clanId) {
-    return 1 + this.clanYokedOxen(clanId) * 0.25;
+    let m = 1 + this.clanYokedOxen(clanId) * 0.25;
+    if (this.clanKnowsInvention(clanId, 'waterwheels') && this.hasStructure(clanId, 'waterwheel', true)) m += 0.18;
+    if (this.clanKnowsInvention(clanId, 'stone_roads')) m += 0.12;
+    return m;
   }
 
   farmYieldMult(s) {
@@ -1231,6 +1291,11 @@ export class AshenSim {
     let m = 1;
     if (s.plough) m += 0.35;
     if (!s.royal) m += this.clanYokedOxen(s.clan) * 0.22;
+    if (s.clan && this.clanMap[s.clan] && s.clan !== 'outlaw') {
+      if (this.clanKnowsInvention(s.clan, 'crop_rotation')) m += 0.35;
+      if (this.hasStructure(s.clan, 'mill', true)) m += 0.22;
+      if (this.hasStructure(s.clan, 'waterwheel', true)) m += 0.12;
+    }
     return m;
   }
 
@@ -1246,7 +1311,7 @@ export class AshenSim {
     const free = [], fallback = [];
     for (const a of this.agents) {
       if (a.dead || a.clan !== clanId || a.age < 16) continue;
-      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf || a.mootId || a.festivalId || a.missionary || a.guardHolding) continue;
+      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf || a.mootId || a.festivalId || a.missionary || a.guardHolding || a.calling) continue;
       if (a.clanRole === 'herder' && a.herderOf !== corralId) continue;
       if (a.warbandId) { fallback.push(a); continue; }
       free.push(a);
@@ -1353,6 +1418,403 @@ export class AshenSim {
     this.eraInfo();
     // Every clan, including the discoverer's, will now want the structures unlocked by this knowledge.
     if (id === 'fire') this.log('Sparks in the Dark', 'The clans have learned to kindle flame. Huts will warm, and the night will no longer own the valley.', 'fire');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scholars, callings and clan inventions
+  // ---------------------------------------------------------------------------
+
+  clanKnowsInvention(clanId, invId) {
+    if (!clanId || !invId || !this.inventions) return false;
+    return this.inventions.has(`${clanId}|${invId}`);
+  }
+
+  clanInventionIds(clanId) {
+    const out = [];
+    if (!this.inventions) return out;
+    for (const id of INVENTION_ORDER) if (this.inventions.has(`${clanId}|${id}`)) out.push(id);
+    return out;
+  }
+
+  availableInventionsFor(clanId) {
+    const pref = CLAN_INVENTION_PREF[clanId] || INVENTION_ORDER;
+    const out = [];
+    for (const id of pref) {
+      if (!INVENTIONS[id] || this.clanKnowsInvention(clanId, id)) continue;
+      if (!INVENTIONS[id].reqTech.every(r => this.knows.has(r))) continue;
+      out.push(id);
+    }
+    return out;
+  }
+
+  callingSite(agent) {
+    if (!agent || !agent.callingAt) return null;
+    const site = this.structures.find(s => s.id === agent.callingAt && s.built);
+    return site && site.clan === agent.clan ? site : null;
+  }
+
+  updateCallings() {
+    for (const a of this.agents) {
+      if (!a.calling) continue;
+      if (a.dead || a.clan === 'outlaw') { a.calling = null; a.callingAt = null; continue; }
+      const cl = this.clanMap[a.clan];
+      if (!cl) { a.calling = null; a.callingAt = null; continue; }
+      if (a.id === cl.leaderId || a.id === cl.heirId || a.id === cl.regentId || a.lordOf || a.royalTroop) { a.calling = null; a.callingAt = null; continue; }
+      const site = this.callingSite(a);
+      if (!site || !(CALLING_STATIONS[a.calling] || []).includes(site.type)) { a.calling = null; a.callingAt = null; }
+    }
+    for (const clan of this.clans) {
+      if (clan.id === 'outlaw' || clan.hidden || (clan.pop || 0) <= 0) continue;
+      const has = (t) => this.structures.some(s => s.built && s.clan === clan.id && s.type === t);
+      const pop = clan.pop || 0;
+      const targets = {
+        scholar: (has('library') || has('keep') || has('shrine') || has('workshop')) ? (1 + (has('library') ? 1 : 0) + (pop >= 28 ? 1 : 0)) : 0,
+        artisan: (has('workshop') || has('keep')) ? (1 + (pop >= 30 ? 1 : 0)) : 0,
+        healer: (has('shrine') || has('keep') || has('infirmary')) ? (1 + (has('infirmary') ? 1 : 0)) : 0,
+      };
+      const count = { scholar: 0, artisan: 0, healer: 0 };
+      for (const a of this.agents) {
+        if (a.dead || a.clan !== clan.id) continue;
+        if (a.calling && count[a.calling] != null) count[a.calling]++;
+      }
+      let pool = this.agents.filter(a =>
+        !a.dead && a.clan === clan.id && a.age >= 16 && !a.calling && !a.masterMission &&
+        !a.missionary && !a.warbandId && !a.mootId && !a.festivalId && !a.order && !a.royalTroop &&
+        !a.herderOf && a.clanRole !== 'herder' && !a.guardHolding &&
+        a.id !== clan.leaderId && a.id !== clan.heirId && a.id !== clan.regentId && !a.lordOf
+      );
+      if (!pool.length) continue;
+      for (const role of ['scholar', 'healer', 'artisan']) {
+        let slots = targets[role] - count[role];
+        if (slots <= 0) continue;
+        const stations = (CALLING_STATIONS[role] || [])
+          .map(t => this.structures.find(s => s.built && s.clan === clan.id && s.type === t))
+          .filter(Boolean);
+        if (!stations.length) continue;
+        while (slots > 0 && pool.length) {
+          const scored = pool.map(a => {
+            let sc = a.genome.curiosity * 1.6;
+            if (role === 'scholar') sc += (a.discoveries?.length || 0) * 0.2 + (a.genome.sociability - 0.5) * 0.1;
+            else if (role === 'artisan') sc += a.genome.muscle * 0.25 + a.genome.curiosity * 0.1;
+            else sc += (1 - a.genome.aggression) * 0.25 + a.genome.loyalty * 0.2;
+            return { a, sc };
+          }).sort((x, y) => y.sc - x.sc);
+          if (!scored.length || scored[0].a.genome.curiosity < 0.46) break;
+          const chosen = scored[0].a;
+          const station = stations[(count[role] + slots) % stations.length];
+          chosen.calling = role; chosen.callingAt = station.id; chosen.callingSince = this.time;
+          chosen.action = 'idle'; chosen.lastChoice = -1; chosen.target = null; chosen.targetKey = null; chosen.targetPoint = null;
+          chosen.working = 0; chosen.thinkTimer = 0.2; chosen.moving = false; chosen.walkSpeed = 0;
+          count[role]++; slots--;
+          pool = pool.filter(a => a !== chosen);
+          const stationName = STRUCTURES[station.type]?.name || 'the hearth';
+          this.first(`calling_${role}`, () => {
+            if (role === 'scholar') this.log('A Calling of Letters', `${chosen.name} of the ${clan.name} takes up the scholar’s calling at the ${stationName}. By lamplight and scraped parchment, old ideas are tested and new ones dreamed of.`, 'discovery', true);
+            else if (role === 'artisan') this.log('A Calling of Craft', `${chosen.name} of the ${clan.name} takes up the artisan’s calling at the ${stationName}. Clever hands take up tools and begin to improve the work of the clan.`, 'discovery', true);
+            else this.log('A Calling of Healing', `${chosen.name} of the ${clan.name} takes up the healer’s calling at the ${stationName}. Clean water, herb poultices and steady hands are readied for the sick and hurt.`, 'discovery', true);
+          });
+        }
+      }
+    }
+  }
+
+  healerTend(healer, site, dt) {
+    let treated = 0;
+    for (const o of this.agents) {
+      if (o.dead || o === healer || o.clan !== healer.clan) continue;
+      if ((o.x - site.x) ** 2 + (o.z - site.z) ** 2 > 121) continue;
+      if (o.health >= o.maxHealth && o.infection <= 0) continue;
+      o.health = Math.min(o.maxHealth, o.health + dt * 0.85);
+      if (o.infection > 0) o.infection = Math.max(0, o.infection - dt * 0.32);
+      treated++;
+      if (treated >= 4) break;
+    }
+    if (treated > 0) {
+      healer.loyalty = Math.min(100, healer.loyalty + dt * 0.06);
+      this.addReward(healer, dt * 0.12);
+    }
+  }
+
+  grantInvention(clanId, invId, agent = null, opts = {}) {
+    const clan = this.clanMap[clanId];
+    const def = INVENTIONS[invId];
+    if (!clan || clan.id === 'outlaw' || !def) return false;
+    const key = `${clanId}|${invId}`;
+    if (this.inventions.has(key)) return false;
+    const method = opts.method || 'discovered';
+    const sourceClan = opts.sourceClan || clanId;
+    this.inventions.set(key, {
+      clanId, id: invId, at: this.time, day: this.day, year: this.year,
+      by: agent ? agent.id : null, byName: agent ? agent.name : '', method, sourceClan,
+    });
+    const unlockLine = def.unlock ? ` ${def.unlock}.` : '';
+    if (method === 'discovered') {
+      if (agent && !agent.discoveries.some(d => d.id === invId)) agent.discoveries.push({ id: invId, time: this.time, day: this.day });
+      const who = agent ? `${agent.name} of the ${clan.name}` : `The scholars of the ${clan.name}`;
+      this.log(def.title, `${who} devises ${def.name}. ${def.text}${unlockLine}`.trim(), 'discovery', true);
+      if (agent) this.addReward(agent, 36, true);
+    } else {
+      const src = this.clanMap[sourceClan];
+      const srcName = src ? src.name : 'a neighbouring clan';
+      let title, text;
+      if (method === 'trade') {
+        title = 'Knowledge Travels by Trade';
+        text = `Traders and caravan hands bring word of ${def.name} from the ${srcName} to the ${clan.name}. Local artisans watch, ask questions, and soon try the new craft for themselves.${unlockLine}`;
+      } else if (method === 'festival') {
+        title = 'Learning Shared at the Feast';
+        text = `Travelers and guests at the ${srcName}’s festival carry word of ${def.name} home to the ${clan.name}. Songs and stories turn to craft, and the invention takes root.${unlockLine}`;
+      } else {
+        title = 'A Wandering Master Teaches';
+        text = `${agent ? `${agent.name} of the ${srcName}` : `A wandering master from the ${srcName}`} is welcomed in the ${clan.name} and teaches ${def.name} to its people before taking the road again.${unlockLine}`;
+        if (agent && !agent.discoveries.some(d => d.id === invId)) agent.discoveries.push({ id: invId, time: this.time, day: this.day });
+      }
+      const first = this.first(`invention_spread_${method}`, () => {});
+      this.log(title, text.trim(), 'discovery', first);
+    }
+    if (invId === 'crop_rotation') {
+      for (const s of this.structures) if (s.clan === clanId && s.type === 'farm') s.version++;
+    }
+    return true;
+  }
+
+  spreadInvention(fromClanId, toClanId, method = 'trade', opts = {}) {
+    const src = this.clanMap[fromClanId], dst = this.clanMap[toClanId];
+    if (!src || !dst || src.id === dst.id || dst.id === 'outlaw' || dst.hidden || (dst.pop || 0) <= 0) return null;
+    const missing = this.clanInventionIds(fromClanId).filter(id => !this.clanKnowsInvention(toClanId, id));
+    if (!missing.length) return null;
+    let invId = null;
+    if (opts.inventionId && missing.includes(opts.inventionId)) invId = opts.inventionId;
+    else invId = missing[Math.floor(this.rand() * missing.length) % missing.length];
+    const ok = this.grantInvention(toClanId, invId, opts.agent || null, { method, sourceClan: fromClanId });
+    return ok ? invId : null;
+  }
+
+  tradeSpreadTick() {
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && (c.pop || 0) > 0);
+    for (let i = 0; i < clans.length; i++) for (let j = i + 1; j < clans.length; j++) {
+      const A = clans[i], B = clans[j];
+      if (this.warActiveBetween(A.id, B.id)) continue;
+      if (!this.hasTradePact(A.id, B.id) && this.relationOf(A.id, B.id) < 65) continue;
+      if (this.rand() > 0.35) continue;
+      const aToB = this.clanInventionIds(A.id).some(id => !this.clanKnowsInvention(B.id, id));
+      const bToA = this.clanInventionIds(B.id).some(id => !this.clanKnowsInvention(A.id, id));
+      if (aToB && (!bToA || this.rand() < 0.5)) this.spreadInvention(A.id, B.id, 'trade');
+      else if (bToA) this.spreadInvention(B.id, A.id, 'trade');
+    }
+  }
+
+  spreadAtFestival(fest) {
+    if (!fest) return;
+    const hosts = fest.kind === 'wedding' ? (fest.clans || []) : [fest.clan];
+    for (const hostId of hosts) {
+      if (!hostId || hostId === 'outlaw') continue;
+      const known = this.clanInventionIds(hostId);
+      if (!known.length) continue;
+      const candidates = this.clans.filter(c =>
+        c.id !== 'outlaw' && !c.hidden && c.id !== hostId && (c.pop || 0) > 0 &&
+        !this.warActiveBetween(hostId, c.id) && known.some(id => !this.clanKnowsInvention(c.id, id))
+      );
+      if (!candidates.length) continue;
+      candidates.sort((a, b) => this.relationOf(hostId, b.id) - this.relationOf(hostId, a.id));
+      if (this.rand() < 0.55) this.spreadInvention(hostId, candidates[0].id, 'festival');
+    }
+  }
+
+  scheduleWanderingMaster() {
+    if (this.agents.filter(a => a.masterMission).length >= 2) return false;
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && (c.pop || 0) > 0);
+    const options = [];
+    for (const src of clans) {
+      const known = this.clanInventionIds(src.id);
+      if (!known.length) continue;
+      if (this.agents.some(a => a.masterMission && a.masterMission.fromClan === src.id)) continue;
+      for (const dst of clans) {
+        if (dst.id === src.id) continue;
+        if (this.warActiveBetween(src.id, dst.id)) continue;
+        if (this.feuds.has([src.id, dst.id].sort().join('|'))) continue;
+        const missing = known.filter(id => !this.clanKnowsInvention(dst.id, id));
+        if (!missing.length) continue;
+        const rel = this.relationOf(src.id, dst.id);
+        if (rel < 35) continue;
+        const dist = Math.hypot(src.center[0] - dst.center[0], src.center[1] - dst.center[1]);
+        options.push({ src, dst, invId: missing[Math.floor(this.rand() * missing.length) % missing.length], score: rel - dist * 0.25 + this.rand() * 20 });
+      }
+    }
+    if (!options.length) return false;
+    options.sort((a, b) => b.score - a.score);
+    for (const opt of options.slice(0, 3)) {
+      const pool = this.agents.filter(a =>
+        !a.dead && a.clan === opt.src.id && a.age >= 16 && !a.masterMission && !a.warbandId && !a.mootId &&
+        !a.festivalId && !a.missionary && !a.order && !a.royalTroop && !a.herderOf && a.clanRole !== 'herder' && !a.guardHolding &&
+        a.id !== opt.src.leaderId && a.id !== opt.src.heirId && a.id !== opt.src.regentId && !a.lordOf &&
+        (a.calling === 'scholar' || a.calling === 'artisan' || a.calling === 'healer' || a.genome.curiosity >= 0.55)
+      );
+      if (!pool.length) continue;
+      pool.sort((a, b) => {
+        const sa = (a.calling === 'scholar' ? 2.2 : a.calling ? 1.1 : 0) + a.genome.curiosity;
+        const sb = (b.calling === 'scholar' ? 2.2 : b.calling ? 1.1 : 0) + b.genome.curiosity;
+        return sb - sa;
+      });
+      const messenger = pool[0];
+      const dest = this.structures.find(s => s.built && s.clan === opt.dst.id && ['keep', 'library', 'shrine', 'workshop'].includes(s.type));
+      const tx = dest ? dest.x : opt.dst.center[0], tz = dest ? dest.z : opt.dst.center[1];
+      messenger.masterMission = {
+        id: ++this.masterSeq, fromClan: opt.src.id, toClan: opt.dst.id, inventionId: opt.invId,
+        phase: 'travel', startedAt: this.time, tx, tz,
+      };
+      messenger.action = 'move'; messenger.lastChoice = -1;
+      messenger.target = null; messenger.targetKey = null; messenger.targetPoint = { x: tx, z: tz };
+      messenger.working = 0; messenger.thinkTimer = 999; messenger.sprinting = false; messenger.moving = false;
+      this.log('A Wandering Master Sets Out', `${messenger.name} of the ${opt.src.name} takes the road for the ${opt.dst.name}, carrying the craft of ${INVENTIONS[opt.invId].name} in their pack and their memory.`, 'discovery', false);
+      return true;
+    }
+    return false;
+  }
+
+  updateWanderingMasters(dt) {
+    for (const a of this.agents) {
+      const mm = a.masterMission;
+      if (!mm) continue;
+      if (a.dead) { a.masterMission = null; continue; }
+      const fromClan = this.clanMap[mm.fromClan], toClan = this.clanMap[mm.toClan];
+      if (!fromClan || !toClan || a.clan !== mm.fromClan) {
+        a.masterMission = null; a.action = 'idle'; a.thinkTimer = 0.25;
+        continue;
+      }
+      if (a.warbandId || a.mootId || a.festivalId || a.missionary) { a.moving = false; continue; }
+      if (mm.phase === 'travel') {
+        if (toClan.hidden || (toClan.pop || 0) <= 0 || !this.clanKnowsInvention(mm.fromClan, mm.inventionId) || this.clanKnowsInvention(mm.toClan, mm.inventionId)) {
+          mm.phase = 'return';
+          continue;
+        }
+        const dx = mm.tx - a.x, dz = mm.tz - a.z, d = Math.hypot(dx, dz);
+        if (d > 2.2) {
+          this.moveToward(a, mm.tx, mm.tz, 1.62, dt);
+          a.action = 'move'; a.working = 0; a.sprinting = false; a.thinkTimer = 999;
+        } else {
+          mm.phase = 'teach'; mm.teachUntil = this.time + 5.5;
+          a.moving = false; a.walkSpeed = 0; a.action = 'teach'; a.working = 0.55;
+          a.targetPoint = null;
+        }
+        continue;
+      }
+      if (mm.phase === 'teach') {
+        a.moving = false; a.walkSpeed = 0; a.action = 'teach'; a.working = 0.55; a.thinkTimer = 999;
+        a.facing = Math.atan2(mm.tx - a.x, mm.tz - a.z);
+        if (this.time >= mm.teachUntil) {
+          this.spreadInvention(mm.fromClan, mm.toClan, 'wandering master', { inventionId: mm.inventionId, agent: a });
+          mm.phase = 'return';
+        }
+        continue;
+      }
+      if (mm.phase === 'return') {
+        const hx = fromClan.center[0], hz = fromClan.center[1];
+        const dx = hx - a.x, dz = hz - a.z, d = Math.hypot(dx, dz);
+        if (d > 2.5) {
+          this.moveToward(a, hx, hz, 1.62, dt);
+          a.action = 'move'; a.working = 0; a.sprinting = false; a.thinkTimer = 999;
+        } else {
+          a.masterMission = null; a.action = 'idle'; a.working = 0; a.moving = false; a.walkSpeed = 0;
+          a.target = null; a.targetKey = null; a.targetPoint = null;
+          a.thinkTimer = 0.2 + this.rand() * 0.25;
+        }
+      }
+    }
+  }
+
+  updateInventions(dt) {
+    this.callingT -= dt;
+    if (this.callingT <= 0) { this.callingT = 2.5; this.updateCallings(); }
+    for (const clan of this.clans) {
+      if (clan.id === 'outlaw' || clan.hidden) continue;
+      if ((clan.pop || 0) <= 0) { this.research.delete(clan.id); continue; }
+      const avail = this.availableInventionsFor(clan.id);
+      let r = this.research.get(clan.id);
+      if (r && !avail.includes(r.id)) r = null;
+      if (!r) {
+        if (!avail.length) { this.research.delete(clan.id); continue; }
+        r = { id: avail[0], progress: 0, bestAgentId: null };
+        this.research.set(clan.id, r);
+      }
+      let rate = 0, best = null, bestScore = 0;
+      for (const a of this.agents) {
+        if (a.dead || a.clan !== clan.id || !a.calling) continue;
+        if (a.warbandId || a.mootId || a.festivalId || a.missionary || a.masterMission) continue;
+        const site = this.callingSite(a);
+        if (!site) continue;
+        const reach = (STRUCTURES[site.type]?.radius || 2.5) + 2.4;
+        if (Math.hypot(a.x - site.x, a.z - site.z) > reach) continue;
+        if (a.calling === 'healer') {
+          this.healerTend(a, site, dt);
+          rate += 0.16;
+        } else {
+          const roleW = a.calling === 'scholar' ? 1.0 : 0.32;
+          const sc = roleW * (0.6 + a.genome.curiosity * 0.9);
+          rate += sc;
+          if (sc > bestScore) { bestScore = sc; best = a; }
+        }
+      }
+      if (rate > 0) {
+        const lib = this.hasStructure(clan.id, 'library', true);
+        r.progress += rate * (lib ? 1.3 : 1) * dt * 1.05;
+        if (best) r.bestAgentId = best.id;
+        if (r.progress >= 100) {
+          const credited = (r.bestAgentId ? this.agent(r.bestAgentId) : null) || best ||
+            this.agents.find(x => !x.dead && x.clan === clan.id && x.calling === 'scholar') ||
+            (clan.leaderId ? this.agent(clan.leaderId) : null);
+          if (credited) this.grantInvention(clan.id, r.id, credited, { method: 'discovered' });
+          this.research.delete(clan.id);
+        }
+      }
+    }
+    this.updateWanderingMasters(dt);
+    this.masterCheckT -= dt;
+    if (this.masterCheckT <= 0) { this.masterCheckT = 30 + this.rand() * 20; this.scheduleWanderingMaster(); }
+    this.inventionSpreadT -= dt;
+    if (this.inventionSpreadT <= 0) { this.inventionSpreadT = 35 + this.rand() * 25; this.tradeSpreadTick(); }
+  }
+
+  inventionReport() {
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && c.pop > 0).map(c => {
+      const ids = this.clanInventionIds(c.id);
+      const r = this.research.get(c.id);
+      const callings = { scholar: [], artisan: [], healer: [] };
+      for (const a of this.agents) {
+        if (a.dead || a.clan !== c.id || !a.calling || !callings[a.calling]) continue;
+        const site = this.callingSite(a);
+        callings[a.calling].push({ id: a.id, name: a.name, at: site ? (STRUCTURES[site.type]?.name || site.type) : '' });
+      }
+      const masters = this.agents
+        .filter(a => !a.dead && a.masterMission && a.masterMission.fromClan === c.id)
+        .map(a => ({
+          id: a.id, name: a.name,
+          toClan: this.clanMap[a.masterMission.toClan]?.name || '',
+          invention: INVENTIONS[a.masterMission.inventionId]?.name || '',
+        }));
+      return {
+        id: c.id, name: c.name, tint: c.tint, pop: c.pop,
+        inventions: ids.map(id => ({ id, name: INVENTIONS[id].name, title: INVENTIONS[id].title })),
+        knownCount: ids.length,
+        research: r ? { id: r.id, name: INVENTIONS[r.id]?.name || r.id, progress: Math.min(100, Math.floor(r.progress)) } : null,
+        callings: {
+          scholar: callings.scholar, artisan: callings.artisan, healer: callings.healer,
+          counts: { scholar: callings.scholar.length, artisan: callings.artisan.length, healer: callings.healer.length },
+        },
+        masters,
+        structures: {
+          mill: this.structures.some(s => s.clan === c.id && s.type === 'mill' && s.built),
+          waterwheel: this.structures.some(s => s.clan === c.id && s.type === 'waterwheel' && s.built),
+          infirmary: this.structures.some(s => s.clan === c.id && s.type === 'infirmary' && s.built),
+          library: this.structures.some(s => s.clan === c.id && s.type === 'library' && s.built),
+        },
+      };
+    });
+    const totalKnown = clans.reduce((s, c) => s + c.knownCount, 0);
+    const knownTypes = INVENTION_ORDER.filter(id => this.clans.some(c => this.clanKnowsInvention(c.id, id))).length;
+    return {
+      clans, totalKnown, knownTypes, totalTypes: INVENTION_ORDER.length,
+      activeMasters: this.agents.filter(a => !a.dead && a.masterMission).length,
+    };
   }
 
   nearStructure(agent, types, maxDist) {
@@ -1469,6 +1931,13 @@ export class AshenSim {
       else if (this.knows.has('faith') && this.knows.has('masonry') && !has('shrine')) type = 'shrine';
       else if (this.knows.has('forging') && this.knows.has('masonry') && has('wall') && has('shrine') && has('forge') && has('farm') && !has('keep')) type = 'keep';
       if (type) return { type, settlement: settle };
+      const home = this.clanSettlements(clanId)[0];
+      if (settle === home) {
+        if (this.clanKnowsInvention(clanId, 'mills') && !this.hasStructure(clanId, 'mill', true)) return { type: 'mill', settlement: settle };
+        if (this.clanKnowsInvention(clanId, 'waterwheels') && !this.hasStructure(clanId, 'waterwheel', true)) return { type: 'waterwheel', settlement: settle };
+        if (this.clanKnowsInvention(clanId, 'infirmaries') && !this.hasStructure(clanId, 'infirmary', true)) return { type: 'infirmary', settlement: settle };
+        if (this.clanKnowsInvention(clanId, 'libraries') && !this.hasStructure(clanId, 'library', true)) return { type: 'library', settlement: settle };
+      }
     }
     // Growth: once the core works stand, thriving clans raise extra farms for their growing numbers.
     const clan = this.clanMap[clanId];
@@ -2499,6 +2968,19 @@ export class AshenSim {
         return;
       }
     }
+    // Scholars, artisans and healers keep to their calling unless hunger, cold, hurt or danger pulls them away.
+    if (agent.calling && !agent.masterMission && agent.clan !== 'outlaw') {
+      const site = this.callingSite(agent);
+      const urgent = agent.hunger > 78 || agent.cold > 78 || agent.stamina < 16 || agent.health < 35 || (s.threat && agent.fear > 30);
+      if (site && !urgent) {
+        agent.action = 'study'; agent.lastChoice = -1;
+        agent.target = site; agent.targetKey = 'structure'; agent.targetPoint = null;
+        agent.working = 0; agent.sprinting = false;
+        const dist = Math.hypot(site.x - agent.x, site.z - agent.z);
+        agent.thinkTimer = Math.min(6, Math.max(0.8, dist / 1.3) + 0.4);
+        return;
+      }
+    }
     const outputs = agent.brain.forward(s.inputs);
     const bias = this.actionBias(agent, s);
     const prevIdx = BRAIN_ACTIONS.indexOf(agent.action);
@@ -2741,6 +3223,7 @@ export class AshenSim {
     this.updateJustice(dt);
     this.updateFaith(dt);
     this.updateMarriages(dt);
+    this.updateInventions(dt);
     this.updateHusbandry(dt);
     this.updateWarbands(dt);
     this.updateWars(dt);
@@ -2947,10 +3430,11 @@ export class AshenSim {
       else a.cold = Math.max(0, a.cold + coldGain * dt * 6.2);
       if (a.cold > 88) a.health -= dt * 0.55 * (1.2 - a.genome.coldResist);
       if (a.hunger >= 100) a.health -= dt * 1.35;
+      const infirmaryCare = a.clan !== 'outlaw' && this.hasStructure(a.clan, 'infirmary', true);
       if (a.infection > 0) {
-        a.health -= dt * (0.9 + (1 - a.genome.diseaseResist) * 1.15);
+        a.health -= dt * (0.9 + (1 - a.genome.diseaseResist) * 1.15) * (infirmaryCare ? 0.7 : 1);
       } else if (a.hunger < 75 && a.cold < 70 && a.health < a.maxHealth) {
-        a.health = Math.min(a.maxHealth, a.health + dt * (0.5 + (this.nearStructure(a, ['campfire', 'shrine'], 7) ? 0.6 : 0)));
+        a.health = Math.min(a.maxHealth, a.health + dt * (0.5 + (this.nearStructure(a, ['campfire', 'shrine'], 7) ? 0.6 : 0) + (infirmaryCare ? 0.35 : 0)));
       }
       // hunger increases faster with cold / sprinting / poor metabolism
       const hungerRate = 0.52 * (0.65 + a.genome.metabolism * 0.75) * (winter ? 1.24 : 1) * (1 + (a.action === 'flee' ? 0.5 : 0)) * (doc === 'rune_fasting' ? 0.82 : 1);
@@ -2978,7 +3462,7 @@ export class AshenSim {
 
       // --- brain decision ---
       a.thinkTimer -= dt;
-      if (!a.warbandId && !a.mootId && !a.festivalId && !a.missionary) {
+      if (!a.warbandId && !a.mootId && !a.festivalId && !a.missionary && !a.masterMission) {
         if (a.thinkTimer <= 0) {
           this.chooseAction(a);
         }
@@ -3353,6 +3837,22 @@ export class AshenSim {
           a.stamina = Math.max(0, a.stamina - dt * 0.35);
           this.addReward(a, dt * 0.18);
           if (a.thinkTimer > 0.35) a.thinkTimer = 0.35;
+        }
+        break;
+      }
+      case 'study': {
+        const site = a.target && a.targetKey === 'structure' ? a.target : this.callingSite(a);
+        if (!site || !site.built) { a.thinkTimer = Math.min(a.thinkTimer, 0.25); break; }
+        const reach = (STRUCTURES[site.type]?.radius || 2.5) + 1.6;
+        if (d > reach) {
+          this.moveToward(a, site.x, site.z, speed * 0.86, dt);
+          a.stamina -= dt * 0.8;
+        } else {
+          a.moving = false; a.walkSpeed = 0;
+          a.facing = Math.atan2(dx, dz);
+          a.working = 0.55;
+          a.thinkTimer = 0.45;
+          this.addReward(a, dt * 0.12);
         }
         break;
       }
@@ -3897,7 +4397,8 @@ export class AshenSim {
       const target = c.path[c.seg];
       if (!target) { this.caravans.splice(i, 1); continue; }
       const dx = target.x - c.x, dz = target.z - c.z, d = Math.hypot(dx, dz);
-      const step = c.speed * dt * (this.env.mud > 0.4 ? 0.86 : 1);
+      const road = (this.clanKnowsInvention(c.from, 'stone_roads') || this.clanKnowsInvention(c.to, 'stone_roads')) ? 1.22 : 1;
+      const step = c.speed * dt * (this.env.mud > 0.4 ? 0.86 : 1) * road;
       if (d > 0.001) {
         c.facing = Math.atan2(dx, dz);
         const move = Math.min(d, step);
@@ -3976,6 +4477,7 @@ export class AshenSim {
     const book = this.tradeBook.get(c.to);
     if (book) { book.received = book.received || { food: 0, iron: 0, hide: 0 }; for (const g of Object.keys(c.goods)) book.received[g] = (book.received[g] || 0) + c.goods[g]; }
     this.adjustRelation(c.from, c.to, 10);
+    if (this.rand() < 0.35) this.spreadInvention(c.from, c.to, 'trade');
     const key = [c.from, c.to].sort().join('|');
     const rec = this.tradeRecords.get(key) || { trades: 0, since: this.time, lastAt: 0 };
     rec.trades++; rec.lastAt = this.time;
@@ -5939,7 +6441,7 @@ export class AshenSim {
       if (a.dead) continue;
       if (a.infection > 0) {
         infected++;
-        a.infection -= dt;
+        a.infection -= dt * (a.clan !== 'outlaw' && this.hasStructure(a.clan, 'infirmary', true) ? 1.35 : 1);
         a.sickT = 0.2;
         if (a.infection <= 0) { a.infection = 0; a.immune = 18; a.health = Math.min(a.maxHealth, a.health + 12); }
       } else if (a.immune <= 0) {
@@ -7565,6 +8067,7 @@ export class AshenSim {
       }
     }
     for (const a of this.agents) if (a.festivalId === fest.id) { a.festivalId = null; a.festivalRole = null; }
+    if (!fest.spreadDone) { fest.spreadDone = true; this.spreadAtFestival(fest); }
     this.festivals = this.festivals.filter(f => f !== fest);
   }
 
@@ -8472,6 +8975,12 @@ export class AshenSim {
     this.yearBase = century.year - 1;
     this.knows = new Set(century.techs);
     this.knowledge.clear();
+    this.inventions = new Map();
+    this.research = new Map();
+    this.callingT = 1.5 + this.rand() * 1.5;
+    this.inventionSpreadT = 25 + this.rand() * 20;
+    this.masterCheckT = 18 + this.rand() * 14;
+    this.masterSeq = 0;
     this.eraInfo(true);
     this.moot = null;
     this.nextMootAt = 0;
@@ -8496,6 +9005,7 @@ export class AshenSim {
     for (const a of this.agents) {
       a.cult = null; a.festivalId = null; a.festivalRole = null; a.missionary = null;
       a.spouseId = null; a.marriageId = null; a.marriedAt = 0; a.widowedAt = 0; a.courtCd = 0;
+      a.calling = null; a.callingAt = null; a.callingSince = 0; a.masterMission = null;
     }
     this.treasury = century.treasury;
     this.stock = { ...century.stock };

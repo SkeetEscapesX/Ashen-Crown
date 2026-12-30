@@ -291,6 +291,8 @@ export class AshenRenderer {
     this.resourceTimer = 0;
     this.slowTimer = 0;
     this.borderTimer = 0;
+    this.roadGroups = new Map();
+    this.roadTimer = 1.5;
     this.warViews = new Map();
     this.warTimer = 0;
     this.weddingViews = new Map();
@@ -483,6 +485,9 @@ export class AshenRenderer {
     M.dirt = this.pbr('dirt', 0x4a382a, 0.98, 0);
     M.soil = this.pbr('soil', 0x3c2e22, 1, 0);
     M.grain = this.pbr('grain', 0xab9450, 0.92, 0);
+    M.cropAlt = this.pbr('cropGreen', 0x6f8a4a, 0.95, 0);
+    M.road = this.pbr('stoneRoad', 0x77736b, 0.93, 0.02, { tex: { normal: this.stoneTex.normal, orm: this.stoneTex.orm }, bumpLevel: 1.05 });
+    M.healerRed = this.pbr('healerRed', 0x9c3f36, 0.8, 0.05, { emissive: 0x2a0b08, emissiveIntensity: 0.3 });
     M.clay = this.pbr('clay', 0x97775c, 0.94, 0);
     M.hide = this.pbr('hide', 0x5e4a3a, 0.96, 0);
     M.bone = this.pbr('bone', 0xd6cfba, 0.9, 0);
@@ -1524,6 +1529,52 @@ export class AshenRenderer {
     this.fires = this.fires.filter(f => f.viewId !== view.id);
   }
 
+  syncStoneRoads() {
+    const sim = this.sim;
+    if (!sim || !sim.clanKnowsInvention) return;
+    for (const c of CLAN_DEFS) {
+      if (c.hidden || c.id === 'outlaw') continue;
+      const known = sim.clanKnowsInvention(c.id, 'stone_roads');
+      let rec = this.roadGroups.get(c.id);
+      if (!known) {
+        if (rec) { rec.root.dispose(false, false); this.roadGroups.delete(c.id); }
+        continue;
+      }
+      if (!rec) { rec = { key: '', root: new B.TransformNode('stoneRoads_' + c.id, this.scene) }; this.roadGroups.set(c.id, rec); }
+      const cx = c.center[0], cz = c.center[1];
+      const targets = sim.structures
+        .filter(s => s.built && !s.destroyed && s.clan === c.id && s.type !== 'wall' && s.type !== 'campfire' &&
+          Math.hypot(s.x - cx, s.z - cz) > 3.5 && Math.hypot(s.x - cx, s.z - cz) < 21)
+        .sort((a, b) => Math.hypot(a.x - cx, a.z - cz) - Math.hypot(b.x - cx, b.z - cz))
+        .slice(0, 7);
+      const key = targets.map(s => s.id).join(',');
+      if (key === rec.key) continue;
+      rec.key = key;
+      for (const m of rec.root.getChildMeshes(false)) m.dispose();
+      for (const s of targets) {
+        const dx = s.x - cx, dz = s.z - cz, len = Math.hypot(dx, dz);
+        if (len < 1) continue;
+        const ux = dx / len, uz = dz / len;
+        const segs = Math.max(2, Math.ceil(len / 1.7));
+        const segLen = len / segs;
+        for (let i = 0; i < segs; i++) {
+          const t = (i + 0.5) / segs;
+          if (t > 0.82) break;
+          const mx = cx + ux * len * t, mz = cz + uz * len * t;
+          const slab = B.MeshBuilder.CreateBox('roadSlab', { width: 1.12 + (i % 2) * 0.16, height: 0.08, depth: segLen * 0.94 }, this.scene);
+          slab.position.set(mx, groundHeight(mx, mz) + 0.09, mz);
+          slab.rotation.y = Math.atan2(ux, uz);
+          slab.material = this.mats.road;
+          slab.parent = rec.root; slab.isPickable = false; slab.receiveShadows = true;
+        }
+      }
+      const hub = B.MeshBuilder.CreateCylinder('roadHub', { diameter: 5.0, height: 0.08, tessellation: 10 }, this.scene);
+      hub.position.set(cx, groundHeight(cx, cz) + 0.08, cz);
+      hub.material = this.mats.road;
+      hub.parent = rec.root; hub.isPickable = false; hub.receiveShadows = true;
+    }
+  }
+
   buildStructureView(st) {
     const root = new B.TransformNode('st_' + st.id, this.scene);
     const gy = st.built ? groundHeight(st.x, st.z) : groundHeight(st.x, st.z);
@@ -1588,8 +1639,13 @@ export class AshenRenderer {
       case 'farm': {
         const mat = new B.PBRMaterial('farmSoil', this.scene);
         mat.albedoColor = c3(0x45342a); mat.roughness = 0.9; mat.metallic = 0;
-        for (let i = 0; i < 5; i++) this.addBox(root, i % 2 ? M.soil : mat, 4.6, 0.14, 0.62, 0, 0.07, -2.1 + i * 1.05, 0);
-        for (let i = 0; i < 5; i++) this.addBox(root, M.grain, 4.3, 0.2 + (i % 2) * 0.1, 0.22, 0, 0.26, -2.1 + i * 1.05 + 0.2, 0);
+        const rotated = !!(this.sim.clanKnowsInvention && this.sim.clanKnowsInvention(st.clan, 'crop_rotation'));
+        const rows = rotated ? 7 : 5;
+        for (let i = 0; i < rows; i++) {
+          const z = rotated ? -2.8 + i * 0.93 : -2.1 + i * 1.05;
+          this.addBox(root, i % 2 ? M.soil : mat, 4.6, 0.14, 0.62, 0, 0.07, z, 0);
+          this.addBox(root, rotated && i % 2 ? M.cropAlt : M.grain, 4.3, 0.2 + (i % 2) * 0.1, 0.22, 0, 0.26, z + 0.2, 0);
+        }
         break;
       }
       case 'corral': {
@@ -1657,6 +1713,70 @@ export class AshenRenderer {
         this.addBanner(root, st.clan, 0, 4.0 + lvl * 0.5, 0, 3.2);
         this.addSmokeEmitter(new B.Vector3(st.x, gy + 5.2 + lvl * 0.5, st.z), 0.7, 'chimney');
         view.smoke = this.smokeEmitters[this.smokeEmitters.length - 1];
+        break;
+      }
+      case 'mill': {
+        this.addCyl(root, M.stoneDark, 1.7, 2.1, 0.5, 0, 0.25, 0, 8);
+        this.addCyl(root, M.plaster, 1.3, 1.75, 3.4, 0, 2.0, 0, 8);
+        this.addCyl(root, M.roof, 0.12, 1.7, 1.3, 0, 4.35, 0, 8);
+        this.addBox(root, M.woodDark, 0.85, 1.55, 0.12, 0, 0.85, 1.62);
+        const rotor = new B.TransformNode('millRotor', this.scene);
+        rotor.parent = root; rotor.position.set(0, 4.15, 1.65);
+        for (let i = 0; i < 4; i++) {
+          const ang = i * Math.PI / 2 + Math.PI / 4;
+          this.addBox(rotor, M.woodDark, 0.16, 2.9, 0.1, Math.cos(ang) * 1.25, Math.sin(ang) * 1.25, 0, 0, 0, ang - Math.PI / 2);
+          this.addBox(rotor, M.hide, 0.62, 1.55, 0.06, Math.cos(ang) * 1.75, Math.sin(ang) * 1.75, 0.04, 0, 0, ang - Math.PI / 2);
+        }
+        this.addBox(rotor, M.iron, 0.3, 0.3, 0.3, 0, 0, 0.05);
+        view.rotor = rotor; view.spinSpeed = 0.55;
+        this.addBanner(root, st.clan, 1.25, 0.2, -0.6, 2.4);
+        break;
+      }
+      case 'waterwheel': {
+        for (const sx of [-1.6, 1.6]) for (const sz of [-0.7, 0.7]) this.addCyl(root, M.woodDark, 0.14, 0.2, 2.85, sx, 1.42, sz, 5);
+        this.addBox(root, M.woodDark, 3.6, 0.16, 0.22, 0, 2.75, 0, 0);
+        const wheel = new B.TransformNode('waterWheel', this.scene);
+        wheel.parent = root; wheel.position.set(0, 1.55, 0);
+        const rim = B.MeshBuilder.CreateTorus('wheelRim', { diameter: 2.5, thickness: 0.22, tessellation: 18 }, this.scene);
+        rim.material = M.wood; rim.rotation.x = Math.PI / 2; rim.parent = wheel; rim.isPickable = false; rim.receiveShadows = true; this.addShadowCaster(rim);
+        for (let i = 0; i < 4; i++) {
+          this.addBox(wheel, M.woodDark, 0.16, 2.35, 0.12, 0, 0, 0, 0, 0, i * Math.PI / 4);
+        }
+        this.addCyl(wheel, M.iron, 0.46, 0.46, 0.36, 0, 0, 0, 6, 0, Math.PI / 2, 0);
+        view.rotor = wheel; view.spinSpeed = 0.95;
+        this.addBox(root, M.woodDark, 3.2, 0.32, 0.9, 0, 0.35, 1.1, 0);
+        this.addBox(root, M.water, 2.9, 0.08, 0.62, 0, 0.54, 1.1, 0);
+        break;
+      }
+      case 'infirmary': {
+        this.addBox(root, M.plaster, 3.6, 2.4, 2.7, 0, 1.2, 0, 0);
+        this.addGableRoof(root, M.roof, 4.0, 1.25, 3.1, 0, 2.42, 0);
+        this.addBox(root, M.woodDark, 1.0, 1.85, 0.14, 0, 0.93, 1.42, 0);
+        this.addBox(root, M.window, 0.55, 0.65, 0.1, -1.0, 1.5, 1.37);
+        this.addBox(root, M.window, 0.55, 0.65, 0.1, 1.0, 1.5, 1.37);
+        this.addBox(root, M.healerRed, 0.14, 0.72, 0.08, 0, 2.05, 1.4);
+        this.addBox(root, M.healerRed, 0.62, 0.15, 0.08, 0, 2.05, 1.4);
+        for (const hx of [-1.3, 1.3]) {
+          this.addBox(root, M.soil, 0.9, 0.16, 0.5, hx, 0.08, 1.9);
+          this.addBox(root, M.cropAlt, 0.72, 0.2, 0.34, hx, 0.22, 1.9);
+        }
+        this.addChimney(root, -1.0, 3.3, -0.5);
+        view.smoke = this.addSmokeEmitter(new B.Vector3(st.x - 1.0, gy + 4.4, st.z - 0.5), 0.6, 'hearth');
+        this.addBanner(root, st.clan, 1.1, 0.2, -1.2, 2.4);
+        break;
+      }
+      case 'library': {
+        this.addBox(root, M.stoneDark, 3.9, 1.1, 3.0, 0, 0.55, 0, 0);
+        this.addBox(root, M.plaster, 3.6, 1.55, 2.75, 0, 1.85, 0, 0);
+        this.addGableRoof(root, M.roof, 4.1, 1.35, 3.2, 0, 2.65, 0);
+        this.addBox(root, M.woodDark, 1.0, 1.85, 0.14, 0, 0.95, 1.42, 0);
+        for (const wx of [-1.1, 0, 1.1]) this.addBox(root, M.window, 0.55, 0.8, 0.1, wx, 2.0, 1.39);
+        this.addBox(root, M.woodDark, 0.8, 0.45, 0.5, 1.35, 1.65, 1.55);
+        this.addBox(root, M.gold, 0.36, 0.12, 0.28, 1.35, 1.93, 1.55);
+        this.addBox(root, M.iron, 0.32, 0.1, 0.26, 1.35, 2.07, 1.55, 0.3);
+        this.addBanner(root, st.clan, 0, 0.2, -1.2, 3.0);
+        this.addChimney(root, -1.0, 3.4, -0.6);
+        view.smoke = this.addSmokeEmitter(new B.Vector3(st.x - 1.0, gy + 4.5, st.z - 0.6), 0.55, 'chimney');
         break;
       }
       case 'bridge': {
@@ -2354,6 +2474,9 @@ export class AshenRenderer {
     }
 
     this.syncStructures();
+    for (const v of this.structureViews.values()) {
+      if (v.rotor) v.rotor.rotation.z += dt * (v.spinSpeed || 0.6);
+    }
     this.syncAgents(dt);
     this.syncAnimals();
     this.syncSelectionVisuals();
@@ -2362,6 +2485,8 @@ export class AshenRenderer {
     if (this.resourceTimer <= 0) { this.resourceTimer = 2.2; this.updateResourceInstances(); }
     this.slowTimer -= dt;
     if (this.slowTimer <= 0) { this.slowTimer = 1.2; this.syncWarbands(); this.syncCaravans(); }
+    this.roadTimer -= dt;
+    if (this.roadTimer <= 0) { this.roadTimer = 2.4; this.syncStoneRoads(); }
     this.borderTimer -= dt;
     if (this.borderTimer <= 0) { this.borderTimer = 3; this.updateHoldingOverlay(); }
     this.warTimer -= dt;
