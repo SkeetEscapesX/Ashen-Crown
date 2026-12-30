@@ -3,7 +3,7 @@ import {
   BRAIN_IN, BRAIN_HID, BRAIN_OUT, BRAIN_INPUTS, BRAIN_OUTPUTS, BRAIN_ACTIONS, SEASONS,
   ROYAL_BUILDINGS, ROYAL_UNITS, royalUpgradeCost, royalUpgradeTime, CAMPAIGN_CENTURIES,
 } from './sim.js';
-import { AshenRenderer } from './render.js';
+import { AshenRenderer } from './render-babylon.js';
 import { ChronicleUI } from './ui.js';
 
 const $ = id => document.getElementById(id);
