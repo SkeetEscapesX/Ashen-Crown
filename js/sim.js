@@ -1267,7 +1267,14 @@ export class AshenSim {
   }
 
   activeSite(clanId) {
-    return this.structures.find(s => s.clan === clanId && !s.built) || null;
+    const clan = this.clanMap[clanId];
+    let best = null, bestD = Infinity;
+    for (const s of this.structures) {
+      if (s.clan !== clanId || s.built) continue;
+      const d = clan ? Math.hypot(s.x - clan.center[0], s.z - clan.center[1]) : 0;
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
   }
 
   clanCorral(clanId) {
@@ -1499,7 +1506,7 @@ export class AshenSim {
             else sc += (1 - a.genome.aggression) * 0.25 + a.genome.loyalty * 0.2;
             return { a, sc };
           }).sort((x, y) => y.sc - x.sc);
-          if (!scored.length || scored[0].a.genome.curiosity < 0.46) break;
+          if (!scored.length || scored[0].a.genome.curiosity < 0.3) break;
           const chosen = scored[0].a;
           const station = stations[(count[role] + slots) % stations.length];
           chosen.calling = role; chosen.callingAt = station.id; chosen.callingSince = this.time;
@@ -1912,7 +1919,9 @@ export class AshenSim {
   }
 
   wantedStructure(clanId) {
-    for (const settle of this.clanSettlements(clanId)) {
+    const settlements = this.clanSettlements(clanId);
+    const home = settlements[0];
+    for (const settle of settlements) {
       const has = (t) => this.structures.some(s => s.clan === clanId && s.type === t && (s.holdId || null) === (settle.id || null));
       let type = null;
       if (settle.kind === 'wild') {
@@ -1931,7 +1940,6 @@ export class AshenSim {
       else if (this.knows.has('faith') && this.knows.has('masonry') && !has('shrine')) type = 'shrine';
       else if (this.knows.has('forging') && this.knows.has('masonry') && has('wall') && has('shrine') && has('forge') && has('farm') && !has('keep')) type = 'keep';
       if (type) return { type, settlement: settle };
-      const home = this.clanSettlements(clanId)[0];
       if (settle === home) {
         if (this.clanKnowsInvention(clanId, 'mills') && !this.hasStructure(clanId, 'mill', true)) return { type: 'mill', settlement: settle };
         if (this.clanKnowsInvention(clanId, 'waterwheels') && !this.hasStructure(clanId, 'waterwheel', true)) return { type: 'waterwheel', settlement: settle };
@@ -4121,6 +4129,15 @@ export class AshenSim {
         if (!site) {
           const want = this.wantedStructure(c.id);
           if (want) this.createSite(c, want.type, want.settlement);
+        } else {
+          // A new invention's home structure may be raised alongside older works at distant holdings.
+          const home = this.clanSettlements(c.id)[0];
+          const want = home ? this.wantedStructure(c.id) : null;
+          if (want && STRUCTURES[want.type]?.invention && want.settlement &&
+            (want.settlement.id || null) === (home.id || null) &&
+            !this.structures.some(s => s.clan === c.id && s.type === want.type && (s.holdId || null) === (home.id || null))) {
+            this.createSite(c, want.type, want.settlement);
+          }
         }
       }
     }
