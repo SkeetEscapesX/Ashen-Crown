@@ -56,9 +56,7 @@ function start() {
     treePointers: new Map(), treeGestureMoved: false, treePinchStart: 0, treePinchZoom: 1, treePinchMid: null,
     selection: [], commandMode: null, groups: Array(10).fill(null), bindMode: false, boxSelect: false,
     overlay: true, economyTab: 'build', buildType: null,
-    campaignSetupOpen: true, campaignEndScreenOpen: false, campaignHudOpen: window.innerWidth > 780,
-    campaignSetupMode: 'initial', setupCentury: 'dawn', setupRulerId: null,
-    campaignEndShown: false, campaignEndAcknowledged: false, campaignLegacySaved: false, campaignClaimAlert: 0,
+    campaignSetupOpen: true, setupCentury: 'dawn', setupRulerId: null,
   };
   try {
     renderer = new AshenRenderer(canvas, sim, {
@@ -118,7 +116,7 @@ function start() {
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
     tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), faithPanel: $('faithPanel'), economyPanel: $('economyPanel'),
-    campaignHud: $('campaignHud'), campaignModal: $('campaignModal'), campaignEnd: $('campaignEnd'),
+    campaignModal: $('campaignModal'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
   };
@@ -1476,7 +1474,6 @@ function start() {
     updateTradeLedger(sim.tradeReport());
     updateHoldingsPanel();
     updateEconomyPanel();
-    updateCampaignHud();
     updateWarbandsPanel();
     updateLawsPanel();
     updateFaithPanel();
@@ -1627,14 +1624,14 @@ function start() {
     const canRule = !!h.lordId && !!h.ownerId;
     const holder = h.lordName
       ? `${esc(h.lordName)}, ${esc(h.lordTitle)}${h.lordClan && h.lordClan !== h.ownerName ? ' · ' + esc(h.lordClan) : ''}`
-      : 'No lord sits here';
+      : (h.statusKey === 'unclaimed' ? 'Open land — no banner yet' : 'No lord sits here');
     const candidates = h.candidates.map(c => `<option value="${c.id}">${esc(c.name)}${c.holding ? ' (' + esc(c.holding) + ')' : ''} · ${esc(c.clanName)}</option>`).join('');
     const levyDisabled = !canRule || h.statusKey === 'refusing' || h.statusKey === 'rebel' || h.statusKey === 'independent' || h.levyCalled;
     const levyLabel = h.levyCalled ? `Levy ${Math.ceil(h.levyOut)}s` : 'Call Levy';
     return `<div class="holding-card st-${h.statusKey}" data-holding="${esc(h.id)}">
       <div class="holding-head" data-act="locate" title="Focus the map on ${esc(h.name)}">
         <i class="holding-swatch" style="--tint:${h.tint}"></i>
-        <div class="holding-title"><strong>${esc(h.name)}<span class="holding-kind">${h.kind === 'seat' ? 'Seat' : 'Town'}</span></strong><small>${holder}</small></div>
+        <div class="holding-title"><strong>${esc(h.name)}<span class="holding-kind">${h.kind === 'seat' ? 'Seat' : h.kind === 'town' ? 'Town' : 'Wild land'}</span></strong><small>${holder}</small></div>
         <span class="holding-badge">${esc(h.statusLabel)}</span>
       </div>
       <div class="holding-stats">
@@ -1659,8 +1656,8 @@ function start() {
           <button type="button" data-act="tax" data-rate="1" class="${h.taxRate === 1 ? 'active' : ''}" ${!canRule ? 'disabled' : ''}>Normal</button>
           <button type="button" data-act="tax" data-rate="1.75" class="${h.taxRate >= 1.5 ? 'active' : ''}" ${!canRule ? 'disabled' : ''}>Heavy</button>
         </div>
-        <select class="hold-select" data-act="regrant" aria-label="Regrant ${esc(h.name)}" ${h.candidates.length ? '' : 'disabled'}>
-          <option value="">Regrant…</option>${candidates}
+        <select class="hold-select" data-act="regrant" aria-label="Grant ${esc(h.name)}" ${h.candidates.length ? '' : 'disabled'}>
+          <option value="">${h.statusKey === 'unclaimed' ? 'Claim…' : 'Regrant…'}</option>${candidates}
         </select>
       </div>
     </div>`;
@@ -1696,11 +1693,11 @@ function start() {
     }
     const sum = rep.summary;
     const sumEl = el.holdingsPanel.querySelector('#holdingsSummary');
-    if (sumEl) sumEl.textContent = `${sum.sworn} sworn · ${sum.chartered} chartered · ${sum.refusing} refusing · ${sum.rebellious} rebelling · ${sum.dues.toFixed(0)} dues`;
+    if (sumEl) sumEl.textContent = `${sum.sworn} sworn · ${sum.chartered} chartered · ${sum.unclaimed} unclaimed · ${sum.refusing} refusing · ${sum.rebelling} rebelling · ${sum.dues.toFixed(0)} dues`;
     const subEl = el.holdingsPanel.querySelector('#holdingsSub');
     if (subEl) subEl.textContent = rep.kingId
-      ? `Lords swear fealty to ${rep.liege}. Charters confirm titles in exchange for dues, levies and military service.`
-      : 'No High King is crowned — royal acts are issued in the name of the High Crown. Charters bind lords to dues, levies and service.';
+      ? `Lords swear fealty to ${rep.liege}. Charters confirm titles in exchange for dues, levies and military service. Open land waits for a banner.`
+      : 'No High King is crowned — royal acts are issued in the name of the High Crown. Charters bind lords to dues, levies and service. Open land waits for a banner.';
     const ov = el.holdingsPanel.querySelector('.overlay-toggle');
     if (ov) { ov.classList.toggle('active', state.overlay); ov.setAttribute('aria-pressed', String(state.overlay)); }
     for (const h of rep.holdings) {
@@ -2094,62 +2091,8 @@ function start() {
   }
 
   // ---------------------------------------------------------------------------
-  // Crown Campaign: setup, objectives HUD, dynamic claims, outcome & legacy
+  // Opening choice: starting age & ruler
   // ---------------------------------------------------------------------------
-  const LEGACY_KEY = 'ashenCrownLegacyV1';
-  const PENDING_KEY = 'ashenCrownPendingV1';
-  let memoryLegacy = [];
-  let memoryPending = null;
-  let campaignClaimSig = null;
-  let campaignEventSig = null;
-
-  function loadLegacy() {
-    try {
-      const raw = localStorage.getItem(LEGACY_KEY);
-      const list = raw ? JSON.parse(raw) : [];
-      return Array.isArray(list) ? list : [];
-    } catch (_) { return memoryLegacy.slice(); }
-  }
-  function saveLegacyRecord(rec) {
-    let list = loadLegacy();
-    list = list.filter(r => r && r.id !== rec.id);
-    list.unshift(rec);
-    list = list.slice(0, 12);
-    try { localStorage.setItem(LEGACY_KEY, JSON.stringify(list)); } catch (_) { memoryLegacy = list; }
-    return list;
-  }
-  function loadPending() {
-    try {
-      const raw = localStorage.getItem(PENDING_KEY);
-      return raw ? JSON.parse(raw) : null;
-    } catch (_) { return memoryPending; }
-  }
-  function savePending(pending) {
-    try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (_) { memoryPending = pending; }
-  }
-  function clearPending() {
-    try { localStorage.removeItem(PENDING_KEY); } catch (_) { memoryPending = null; }
-    memoryPending = null;
-  }
-
-  function initCampaignHudShell() {
-    if (!el.campaignHud || el.campaignHud.dataset.ready) return;
-    el.campaignHud.dataset.ready = '1';
-    el.campaignHud.innerHTML = `
-      <button type="button" class="ch-head" id="chHead" aria-expanded="false">
-        <span class="ch-crest">${CROWN_SVG}</span>
-        <span class="ch-title"><strong id="chReign">—</strong><small id="chSub">—</small></span>
-        <span class="ch-alert" id="chAlert" hidden></span>
-        <span class="ch-score" id="chScore">0/4</span>
-        <span class="ch-chev" aria-hidden="true">▾</span>
-      </button>
-      <div class="ch-body">
-        <div class="ch-objectives" id="chObjectives"></div>
-        <div class="ch-claims" id="chClaims"></div>
-        <div class="ch-event" id="chEvent"></div>
-      </div>`;
-  }
-
   function campaignRulerOptions() {
     const list = [];
     for (const cl of sim.clans) {
@@ -2161,15 +2104,12 @@ function start() {
     return list;
   }
 
-  function openCampaignSetup(mode = 'initial') {
+  function openCampaignSetup() {
     if (!el.campaignModal) return;
-    state.campaignSetupMode = mode;
     state.campaignSetupOpen = true;
-    if (mode === 'restart') state.campaignEndScreenOpen = false;
     const rulers = campaignRulerOptions();
     if (!rulers.some(r => r.id === state.setupRulerId)) state.setupRulerId = rulers.length ? rulers[0].id : null;
     if (!CAMPAIGN_CENTURIES[state.setupCentury]) state.setupCentury = 'dawn';
-    const legacy = loadLegacy();
     const cHtml = Object.values(CAMPAIGN_CENTURIES).map(c => `
       <button type="button" class="cm-century ${state.setupCentury === c.id ? 'selected' : ''}" data-century="${c.id}">
         <span class="cm-c-name">${esc(c.name)}</span>
@@ -2182,19 +2122,12 @@ function start() {
         <i class="clan-swatch" style="--tint:${r.tint}"></i>
         <span><strong>${esc(r.name)}</strong><small>${esc(r.title)} · ${esc(r.clan)}</small></span>
       </button>`).join('');
-    const legacyHtml = legacy.length
-      ? legacy.slice(0, 4).map(r => `
-        <div class="cm-legacy-row ${r.outcome === 'victory' ? 'win' : 'loss'}">
-          <div><strong>${esc(r.rulerName || 'A nameless ruler')} of the ${esc(r.clanName || 'valley')}</strong><em>${r.outcome === 'victory' ? 'Victory' : 'Defeat'} · ${esc(r.centuryName || '')} · Year ${r.startYear}–${r.endYear}</em></div>
-          <small>${esc(r.chronicle && r.chronicle[0] ? `${r.chronicle[0].title}: ${r.chronicle[0].text}` : (r.endReason || ''))}</small>
-        </div>`).join('')
-      : '<div class="cm-legacy-empty">No earlier reigns are remembered yet. This chronicle will be the first.</div>';
-    el.campaignModal.className = `campaign-modal ${mode === 'restart' ? 'restart' : ''}`;
+    el.campaignModal.className = 'campaign-modal';
     el.campaignModal.innerHTML = `
       <div class="cm-card">
-        <span class="eyebrow">The Crown Campaign</span>
-        <h2>${mode === 'restart' ? 'Begin a New Reign' : 'Choose Your Century & Ruler'}</h2>
-        <p class="cm-lead">Choose when your chronicle begins and which house will pursue the Crown. Victory and defeat are both remembered in the valley’s history.</p>
+        <span class="eyebrow">Ashen Crown</span>
+        <h2>Choose Your Starting Age & Ruler</h2>
+        <p class="cm-lead">Choose when the valley’s story begins and which house you will watch. The clans learn, build and scheme on their own — observe as long as you like, or step in with your hands whenever you wish.</p>
         <div class="cm-section">
           <span class="cm-label">Starting Century</span>
           <div class="cm-centuries">${cHtml}</div>
@@ -2203,13 +2136,8 @@ function start() {
           <span class="cm-label">Starting Ruler</span>
           <div class="cm-rulers">${rHtml}</div>
         </div>
-        <div class="cm-section cm-legacy">
-          <span class="cm-label">The Valley Remembers</span>
-          ${legacyHtml}
-        </div>
         <div class="cm-actions">
-          ${mode === 'restart' ? '<button type="button" class="cm-btn ghost" id="cmCancel">Back</button>' : ''}
-          <button type="button" class="cm-btn primary" id="cmBegin">${mode === 'restart' ? 'Begin the New Reign' : 'Begin the Reign'}</button>
+          <button type="button" class="cm-btn primary" id="cmBegin">Enter the Valley</button>
         </div>
       </div>`;
     el.campaignModal.hidden = false;
@@ -2219,245 +2147,37 @@ function start() {
     const century = state.setupCentury;
     const rulerId = state.setupRulerId;
     if (!century || !rulerId) return;
-    if (state.campaignSetupMode === 'restart') {
-      const r = sim.agent(Number(rulerId));
-      savePending({ century, rulerId, rulerClan: r ? r.clan : null });
-      try { window.location.reload(); } catch (_) { flashHint('Reload to begin the new valley'); }
-      return;
-    }
-    const started = sim.startCampaign({ century, rulerId, legacy: loadLegacy() });
-    if (!started) { flashHint('Could not begin the reign'); return; }
+    const started = sim.startCampaign({ century, rulerId });
+    if (!started) { flashHint('Could not begin the valley'); return; }
     state.campaignSetupOpen = false;
-    state.campaignEndScreenOpen = false;
-    state.campaignEndShown = false;
-    state.campaignEndAcknowledged = false;
-    state.campaignLegacySaved = false;
-    state.campaignClaimAlert = 0;
-    state.campaignHudOpen = !isSmallScreen();
-    campaignClaimSig = null;
-    campaignEventSig = null;
     el.campaignModal.hidden = true;
-    el.campaignEnd.hidden = true;
-    updateCampaignHud();
     updateRealm(sim.getSummary());
     updateHoldingsPanel();
     updateEconomyPanel(true);
     setSpeed(state.speed === 0 ? 1 : state.speed);
   }
 
-  function showCampaignEnd(st) {
-    if (!el.campaignEnd) return;
-    state.campaignEndShown = true;
-    state.campaignEndScreenOpen = true;
-    const c = sim.campaign;
-    const events = ((c && c.chronicle) || []).slice().reverse();
-    const objs = st.objectives || [];
-    if (!state.campaignLegacySaved) {
-      state.campaignLegacySaved = true;
-      saveLegacyRecord({
-        id: `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`,
-        rulerName: st.rulerName, clanName: st.rulerClanName,
-        centuryName: st.centuryName, startYear: st.startYear, endYear: st.yearNow,
-        outcome: st.outcome, endReason: st.endReason || '',
-        objectives: objs.map(o => ({ label: o.label, value: o.value, done: o.done })),
-        chronicle: events.slice(0, 10).map(e => ({ title: e.title, text: e.text })),
-        savedAt: Date.now(),
-      });
-    }
-    const objHtml = objs.map(o => `
-      <div class="ce-obj ${o.done ? 'done' : ''}"><i></i><span><strong>${esc(o.label)}</strong><em>${esc(o.value)}</em></span></div>`).join('');
-    const chronHtml = events.length
-      ? events.map(e => `
-        <div class="ce-chron ${e.important ? 'important' : ''}">
-          <div class="ce-chron-meta">${esc(e.season || '')} · Year ${e.year || st.yearNow} · Day ${e.day || 1}</div>
-          <strong>${esc(e.title)}</strong><p>${esc(e.text)}</p>
-        </div>`).join('')
-      : '<div class="ce-empty">No entries were recorded in the chronicle of this reign.</div>';
-    el.campaignEnd.className = `campaign-end ${st.outcome}`;
-    el.campaignEnd.innerHTML = `
-      <div class="ce-card">
-        <span class="eyebrow">${st.outcome === 'victory' ? 'The Chronicle Is Sealed in Gold' : 'The Chronicle Records a Fall'}</span>
-        <h2>${st.outcome === 'victory' ? 'Victory' : 'Defeat'}</h2>
-        <p class="ce-lead">${esc(st.endReason || '')}</p>
-        <div class="ce-stats">
-          <div><span>Ruler</span><b>${esc(st.rulerName)}${st.headName && st.headName !== st.rulerName ? ` → ${esc(st.headName)}` : ''}</b></div>
-          <div><span>House</span><b>${esc(st.rulerClanName)}</b></div>
-          <div><span>Century</span><b>${esc(st.centuryName)}</b></div>
-          <div><span>Years</span><b>${st.startYear}–${st.yearNow}</b></div>
-          <div><span>Objectives</span><b>${objs.filter(o => o.done).length}/${objs.length}</b></div>
-          <div><span>Treasury</span><b>${st.treasury} coin</b></div>
-        </div>
-        <div class="ce-objectives">${objHtml}</div>
-        <div class="ce-chron-head">Chronicle of the Reign <span>${events.length} ${events.length === 1 ? 'entry' : 'entries'}</span></div>
-        <div class="ce-chronicle">${chronHtml}</div>
-        <div class="ce-actions">
-          <button type="button" class="ce-btn primary" id="ceRestart">Begin a New Reign</button>
-          <button type="button" class="ce-btn ghost" id="ceStay">Stay in the Valley</button>
-        </div>
-      </div>`;
-    el.campaignEnd.hidden = false;
-  }
-
-  function updateCampaignHud() {
-    if (!el.campaignHud) return;
-    if (!el.campaignHud.dataset.ready) initCampaignHudShell();
-    const st = sim.campaignStatus();
-    if (!st || (!st.active && !st.ended)) { el.campaignHud.hidden = true; return; }
-    if (st.ended) {
-      if (!state.campaignEndShown && !state.campaignEndAcknowledged) showCampaignEnd(st);
-      el.campaignHud.hidden = true;
-      return;
-    }
-    el.campaignHud.hidden = false;
-    if (st.claims && st.claims.length) {
-      const topId = st.claims[0].id;
-      if (state.campaignClaimAlert !== topId) {
-        state.campaignClaimAlert = topId;
-        state.campaignHudOpen = true;
-      }
-    }
-    el.campaignHud.classList.toggle('collapsed', !state.campaignHudOpen);
-    const head = el.campaignHud.querySelector('#chHead');
-    if (head) head.setAttribute('aria-expanded', String(!!state.campaignHudOpen));
-    const title = st.headName && st.headName !== st.rulerName ? `Reign of ${st.rulerName} · ${st.headName}` : `Reign of ${st.rulerName}`;
-    const reignEl = el.campaignHud.querySelector('#chReign'); if (reignEl) reignEl.textContent = title;
-    const subEl = el.campaignHud.querySelector('#chSub'); if (subEl) subEl.textContent = `${st.centuryName} · Year ${st.yearNow} · House ${st.rulerClanName}`;
-    const objs = st.objectives || [];
-    const doneCount = objs.filter(o => o.done).length;
-    const scoreEl = el.campaignHud.querySelector('#chScore'); if (scoreEl) scoreEl.textContent = `${doneCount}/${objs.length}`;
-    const alertEl = el.campaignHud.querySelector('#chAlert');
-    if (alertEl) {
-      const hasClaim = st.claims && st.claims.length > 0;
-      alertEl.hidden = !hasClaim;
-      if (hasClaim) alertEl.textContent = st.claims.length > 1 ? `${st.claims.length} claims` : 'Rival claim';
-    }
-    const objEl = el.campaignHud.querySelector('#chObjectives');
-    if (objEl) {
-      objEl.innerHTML = objs.map(o => `
-        <div class="ch-obj ${o.done ? 'done' : ''}">
-          <i></i>
-          <div><strong>${esc(o.label)}<em>${esc(o.value)}</em></strong><small>${esc(o.desc)}</small></div>
-        </div>`).join('');
-    }
-    const claims = st.claims || [];
-    const claimSig = claims.map(c => `${c.id}:${c.demand}:${c.lordName}:${c.holdingName}`).join('|');
-    const claimEl = el.campaignHud.querySelector('#chClaims');
-    if (claimEl && claimSig !== campaignClaimSig) {
-      campaignClaimSig = claimSig;
-      claimEl.innerHTML = claims.map(c => `
-        <div class="ch-claim" data-claim="${c.id}">
-          <div class="ch-claim-head"><strong>Rival Claim · ${esc(c.lordName)}</strong><em class="ch-claim-time">${Math.ceil(c.remaining)}s</em></div>
-          <p class="ch-claim-desc">${esc(c.description)}</p>
-          <div class="ch-claim-btns">
-            <button type="button" class="ch-btn grant" data-claim-act="grant" data-claim-id="${c.id}" title="${esc(c.demandLabel)}">Grant</button>
-            <button type="button" class="ch-btn defy" data-claim-act="defy" data-claim-id="${c.id}" title="Refuse the claim">Defy</button>
-          </div>
-        </div>`).join('');
-    }
-    if (claimEl) {
-      claimEl.querySelectorAll('.ch-claim').forEach(row => {
-        const id = Number(row.dataset.claim);
-        const cl = claims.find(c => c.id === id);
-        if (!cl) return;
-        const t = row.querySelector('.ch-claim-time');
-        if (t) t.textContent = `${Math.ceil(cl.remaining)}s`;
-      });
-    }
-    const ev = st.lastEvent;
-    const eventSig = ev ? `${ev.title}|${ev.text}` : '';
-    const eventEl = el.campaignHud.querySelector('#chEvent');
-    if (eventEl && eventSig !== campaignEventSig) {
-      campaignEventSig = eventSig;
-      eventEl.innerHTML = ev ? `<span>Latest in the valley</span><strong>${esc(ev.title)}</strong><p>${esc(ev.text)}</p>` : '';
-    }
-  }
-
   function bindCampaignUI() {
-    initCampaignHudShell();
-    if (el.campaignHud) {
-      el.campaignHud.addEventListener('click', (e) => {
-        const claimBtn = e.target.closest('[data-claim-act]');
-        if (claimBtn) {
-          const res = sim.resolveCampaignClaim(Number(claimBtn.dataset.claimId), claimBtn.dataset.claimAct);
-          flashHint(res.msg || '');
-          campaignClaimSig = null;
-          updateCampaignHud();
-          updateRealm(sim.getSummary());
-          return;
-        }
-        if (e.target.closest('#chHead')) {
-          state.campaignHudOpen = !state.campaignHudOpen;
-          updateCampaignHud();
-        }
-      });
-    }
-    if (el.campaignModal) {
-      el.campaignModal.addEventListener('click', (e) => {
-        const cBtn = e.target.closest('[data-century]');
-        if (cBtn) {
-          state.setupCentury = cBtn.dataset.century;
-          el.campaignModal.querySelectorAll('[data-century]').forEach(b => b.classList.toggle('selected', b === cBtn));
-          return;
-        }
-        const rBtn = e.target.closest('[data-ruler]');
-        if (rBtn) {
-          state.setupRulerId = Number(rBtn.dataset.ruler);
-          el.campaignModal.querySelectorAll('[data-ruler]').forEach(b => b.classList.toggle('selected', b === rBtn));
-          return;
-        }
-        if (e.target.closest('#cmBegin')) { beginCampaignFromModal(); return; }
-        if (e.target.closest('#cmCancel')) {
-          el.campaignModal.hidden = true;
-          state.campaignSetupOpen = false;
-          state.campaignEndScreenOpen = true;
-          el.campaignEnd.hidden = false;
-          return;
-        }
-      });
-    }
-    if (el.campaignEnd) {
-      el.campaignEnd.addEventListener('click', (e) => {
-        if (e.target.closest('#ceRestart')) {
-          el.campaignEnd.hidden = true;
-          openCampaignSetup('restart');
-          return;
-        }
-        if (e.target.closest('#ceStay')) {
-          el.campaignEnd.hidden = true;
-          state.campaignEndScreenOpen = false;
-          state.campaignEndAcknowledged = true;
-          updateCampaignHud();
-          flashHint('The valley continues beyond the chronicle');
-        }
-      });
-    }
+    if (!el.campaignModal) return;
+    el.campaignModal.addEventListener('click', (e) => {
+      const cBtn = e.target.closest('[data-century]');
+      if (cBtn) {
+        state.setupCentury = cBtn.dataset.century;
+        el.campaignModal.querySelectorAll('[data-century]').forEach(b => b.classList.toggle('selected', b === cBtn));
+        return;
+      }
+      const rBtn = e.target.closest('[data-ruler]');
+      if (rBtn) {
+        state.setupRulerId = Number(rBtn.dataset.ruler);
+        el.campaignModal.querySelectorAll('[data-ruler]').forEach(b => b.classList.toggle('selected', b === rBtn));
+        return;
+      }
+      if (e.target.closest('#cmBegin')) beginCampaignFromModal();
+    });
   }
 
   function initCampaignFlow() {
-    const pending = loadPending();
-    if (pending && CAMPAIGN_CENTURIES[pending.century]) {
-      clearPending();
-      const started = sim.startCampaign({ century: pending.century, rulerId: pending.rulerId, rulerClan: pending.rulerClan, legacy: loadLegacy() });
-      if (started) {
-        state.campaignSetupOpen = false;
-        state.campaignEndScreenOpen = false;
-        state.campaignEndShown = false;
-        state.campaignEndAcknowledged = false;
-        state.campaignLegacySaved = false;
-        state.campaignClaimAlert = 0;
-        state.campaignHudOpen = !isSmallScreen();
-        campaignClaimSig = null;
-        campaignEventSig = null;
-        el.campaignModal.hidden = true;
-        el.campaignEnd.hidden = true;
-        updateCampaignHud();
-        updateRealm(sim.getSummary());
-        updateHoldingsPanel();
-        updateEconomyPanel(true);
-        return;
-      }
-    }
-    openCampaignSetup('initial');
+    openCampaignSetup();
   }
 
   // ---------------------------------------------------------------------------
@@ -2881,7 +2601,7 @@ function start() {
   function frame(now) {
     const raw = Math.min(0.06, Math.max(0, (now - lastFrame) / 1000));
     lastFrame = now;
-    if (state.speed > 0 && !state.campaignSetupOpen && !state.campaignEndScreenOpen) sim.tick(raw * state.speed);
+    if (state.speed > 0 && !state.campaignSetupOpen) sim.tick(raw * state.speed);
     renderer.sync(raw, !started);
     renderer.render();
     if (!started) {

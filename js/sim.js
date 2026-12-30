@@ -5,7 +5,7 @@ export const WATER_Y = 0.22;
 export const WORLD_SCALE = 2.5;
 export const WORLD_RADIUS = 45 * WORLD_SCALE;
 export const WORLD_LIMIT = 104;
-export const MAX_POP = 64;
+export const MAX_POP = 96;
 export const START_POP_PER_CLAN = 12;
 export const SPATIAL_CELL_SIZE = 16;
 export const NEUTRAL_CENTER = { x: 0, z: 0 };
@@ -338,7 +338,7 @@ export const CLAN_DEFS = [
   { id: 'outlaw', name: 'Outlaws', tint: '#3c3542', dark: '#1c1822', center: [54, 58], hidden: true, heartland: 'south-east wilds' },
 ];
 
-export const HOLDING_DEFS = [
+const HOLDING_BASE = [
   { id: 'emberhold', name: 'Emberhold', kind: 'seat', clan: 'red', x: -58, z: 46 },
   { id: 'dunmoor', name: 'Dunmoor', kind: 'town', clan: 'red', x: -76, z: 28 },
   { id: 'cinderfell', name: 'Cinderfell', kind: 'seat', clan: 'ash', x: 64, z: 10 },
@@ -346,6 +346,37 @@ export const HOLDING_DEFS = [
   { id: 'frostmere', name: 'Frostmere', kind: 'seat', clan: 'stag', x: 6, z: -64 },
   { id: 'mistwood', name: 'Mistwood', kind: 'town', clan: 'stag', x: 22, z: -80 },
 ];
+const UNCLAIMED_HOLDING_NAMES = [
+  'Ashford', 'Briarwood', 'Coldharbour', 'Duskmere', 'Eastwatch', 'Fenmarsh', 'Grimhollow',
+  'Hawkridge', 'Ironbrook', 'Kingsmere', 'Larkfield', 'Moorland', 'Northgate', 'Oakenshaw',
+  'Ravenscar', 'Sablewood', 'Thornhill', 'Westwatch', 'Wolfden', 'Yarrowfield', 'Bleakwater',
+  'Highmoor', 'Stonehaven', 'Willowford', 'Crossroads', 'Redgate', 'Dunhollow', 'Elderfen',
+];
+export const HOLDING_DEFS = (() => {
+  const out = HOLDING_BASE.map(h => ({ ...h }));
+  const rng = mulberry32(90210);
+  const slots = [];
+  const spacing = 40;
+  for (let gx = -2; gx <= 2; gx++) for (let gz = -2; gz <= 2; gz++) {
+    const bx = gx * spacing + ((gz & 1) ? spacing / 2 : 0);
+    const bz = gz * spacing;
+    const x = bx + (rng() - 0.5) * 12, z = bz + (rng() - 0.5) * 12;
+    if (Math.hypot(x, z) > WORLD_LIMIT - 10) continue;
+    if (heightAt(x, z) < 0.5 || isWater(x, z)) continue;
+    if (out.some(h => Math.hypot(h.x - x, h.z - z) < 20)) continue;
+    if (slots.some(s => Math.hypot(s.x - x, s.z - z) < 26)) continue;
+    slots.push({ x, z });
+  }
+  let ni = 0;
+  for (const p of slots) {
+    const name = UNCLAIMED_HOLDING_NAMES[ni % UNCLAIMED_HOLDING_NAMES.length];
+    ni++;
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    if (out.some(h => h.id === id)) continue;
+    out.push({ id, name, kind: 'wild', clan: null, x: Math.round(p.x * 10) / 10, z: Math.round(p.z * 10) / 10 });
+  }
+  return out;
+})();
 const HOLDING_NEGLECT_AFTER = 110;
 const HOLDING_TAX_INTERVAL = 28;
 
@@ -902,7 +933,7 @@ export class AshenSim {
   }
 
   spawnInitialWorld() {
-    // Exactly 12 blank-slate kin per clan at isolated hearths: 36 souls total, capped at 64.
+    // Exactly 12 blank-slate kin per clan at isolated hearths: 36 souls total, capped at 96.
     for (const clan of this.clans) {
       if (clan.hidden) continue;
       const r = this.rand;
@@ -1019,7 +1050,7 @@ export class AshenSim {
   }
 
   isTruceOfYears() {
-    return this.year === 1 && this.day >= 1 && this.day <= TRUCE_DAYS;
+    return this.day >= 1 && this.day <= TRUCE_DAYS;
   }
 
   updateTruceState(dt) {
@@ -1411,22 +1442,57 @@ export class AshenSim {
   }
 
   wantedStructure(clanId) {
-    const has = (t) => this.hasStructure(clanId, t, true) || this.structures.some(s => s.clan === clanId && s.type === t);
-    if (this.knows.has('fire') && !has('campfire')) return 'campfire';
-    if (this.knows.has('tools') && !has('workshop')) return 'workshop';
-    if (this.knows.has('farming') && !has('farm')) return 'farm';
-    if (this.knows.has('husbandry') && has('farm') && !has('corral')) return 'corral';
-    if (this.knows.has('pottery') && !has('kiln')) return 'kiln';
-    if (this.knows.has('smelting') && !has('forge')) return 'forge';
-    if (this.knows.has('masonry') && !has('wall')) return 'wall';
-    if (this.knows.has('faith') && this.knows.has('masonry') && !has('shrine')) return 'shrine';
-    if (this.knows.has('forging') && this.knows.has('masonry') && has('wall') && has('shrine') && has('forge') && has('farm') && !has('keep')) return 'keep';
+    for (const settle of this.clanSettlements(clanId)) {
+      const has = (t) => this.structures.some(s => s.clan === clanId && s.type === t && (s.holdId || null) === (settle.id || null));
+      let type = null;
+      if (settle.kind === 'wild') {
+        if (this.knows.has('fire') && !has('campfire')) type = 'campfire';
+        else if (this.knows.has('farming') && !has('farm')) type = 'farm';
+        if (type) return { type, settlement: settle };
+        continue;
+      }
+      if (this.knows.has('fire') && !has('campfire')) type = 'campfire';
+      else if (this.knows.has('tools') && !has('workshop')) type = 'workshop';
+      else if (this.knows.has('farming') && !has('farm')) type = 'farm';
+      else if (this.knows.has('husbandry') && has('farm') && !has('corral')) type = 'corral';
+      else if (this.knows.has('pottery') && !has('kiln')) type = 'kiln';
+      else if (this.knows.has('smelting') && !has('forge')) type = 'forge';
+      else if (this.knows.has('masonry') && !has('wall')) type = 'wall';
+      else if (this.knows.has('faith') && this.knows.has('masonry') && !has('shrine')) type = 'shrine';
+      else if (this.knows.has('forging') && this.knows.has('masonry') && has('wall') && has('shrine') && has('forge') && has('farm') && !has('keep')) type = 'keep';
+      if (type) return { type, settlement: settle };
+    }
+    // Growth: once the core works stand, thriving clans raise extra farms for their growing numbers.
+    const clan = this.clanMap[clanId];
+    if (clan && (clan.pop || 0) >= 28 && this.knows.has('farming')) {
+      for (const settle of this.clanSettlements(clanId)) {
+        if (settle.kind === 'wild') continue;
+        const farms = this.structures.filter(s => s.clan === clanId && s.type === 'farm' && (s.holdId || null) === (settle.id || null)).length;
+        if (farms < 2) return { type: 'farm', settlement: settle };
+      }
+    }
     return null;
+  }
+
+  clanSettlements(clanId) {
+    const clan = this.clanMap[clanId];
+    if (!clan || clan.id === 'outlaw') return [];
+    const out = [];
+    const add = (x, z, id, kind) => {
+      if (out.some(s => Math.hypot(s.x - x, s.z - z) < 1.5)) return;
+      out.push({ x, z, id: id || null, kind: kind || 'seat' });
+    };
+    const homeSeat = (this.holdings || []).find(h => h.kind === 'seat' && Math.hypot(h.x - clan.center[0], h.z - clan.center[1]) < 2);
+    add(clan.center[0], clan.center[1], homeSeat ? homeSeat.id : null, homeSeat ? homeSeat.kind : 'seat');
+    const owned = (this.holdings || [])
+      .filter(h => h.ownerClan === clanId && h.lordId && !h.crownDomain)
+      .sort((a, b) => Math.hypot(a.x - clan.center[0], a.z - clan.center[1]) - Math.hypot(b.x - clan.center[0], b.z - clan.center[1]));
+    for (const h of owned) add(h.x, h.z, h.id, h.kind);
+    return out;
   }
 
   siteIsFree(x, z, radius, clanId) {
     if (Math.hypot(x, z) > WORLD_LIMIT - 1.5) return false;
-    if (isInNeutralBuffer(x, z, 2)) return false;
     if (heightAt(x, z) < 0.5) return false;
     for (const s of this.structures) {
       if (s.clan === clanId) continue;
@@ -1444,10 +1510,10 @@ export class AshenSim {
     return true;
   }
 
-  pickSite(clan, type) {
+  pickSite(clan, type, settlement = null) {
     const radius = STRUCTURES[type].radius;
     const r = this.rand;
-    const cx = clan.center[0], cz = clan.center[1];
+    const cx = settlement ? settlement.x : clan.center[0], cz = settlement ? settlement.z : clan.center[1];
     if (type === 'farm') {
       let best = null, bestScore = Infinity;
       for (let tries = 0; tries < 120; tries++) {
@@ -1497,11 +1563,12 @@ export class AshenSim {
     return { x: cx + 3, z: cz + 3 };
   }
 
-  createSite(clan, type) {
+  createSite(clan, type, settlement = null) {
     const meta = STRUCTURES[type];
-    const spot = this.pickSite(clan, type);
+    const spot = this.pickSite(clan, type, settlement);
     const s = {
       id: this.structureId++, type, clan: clan.id, x: spot.x, z: spot.z, y: groundHeight(spot.x, spot.z),
+      holdId: settlement ? settlement.id : null,
       needs: { ...meta.needs }, have: Object.fromEntries(Object.keys(meta.needs).map(k => [k, 0])),
       built: false, progress: 0, version: 1, createdAt: this.time, workers: new Set(),
       near: null,
@@ -1534,7 +1601,7 @@ export class AshenSim {
     const key = [a, b].sort().join('|');
     if (on) {
       const fresh = !this.feuds.has(key);
-      if (fresh) this.feudUntil.set(key, this.time + 30 + this.rand() * 35);
+      if (fresh) this.feudUntil.set(key, this.time + 24 + this.rand() * 26);
       this.feuds.add(key);
       if (fresh && !opts.quiet && a !== 'outlaw' && b !== 'outlaw') {
         const ca = this.clanMap[a], cb = this.clanMap[b];
@@ -2049,7 +2116,7 @@ export class AshenSim {
     const bias = [
       hungry * 1.35 + (inv.food < 1 ? 0.45 : 0) + (s.food ? 0.42 : 0) + 0.14 + (agent.hunger > 70 ? 0.35 : 0), // forage
       (siteMissingGather ? 0.4 : 0) + (site && site.type === 'campfire' ? 0.3 : 0) + (missingMats ? 0.62 : 0) + (agent.greed / 100) * 0.2 + (hasSiteMats ? 0.24 : 0) + 0.1, // gather
-      cold * 0.52 + tired * 0.34 + (1 - agent.health / 100) * 0.24 + (nearFire ? 0.5 : 0.04) + (hasFireOwn && !nearFire ? 0.12 : 0) - (hungry > 0.62 ? 0.45 : 0) + sick * 0.15, // rest
+      cold * 0.66 + tired * 0.34 + (1 - agent.health / 100) * 0.24 + (nearFire ? 0.5 : 0.04) + (hasFireOwn && !nearFire ? 0.12 : 0) - (hungry > 0.62 ? 0.45 : 0) + sick * 0.15, // rest
       (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0) + marketPull + (clanFest ? 0.85 : 0) + frontierPull, // socialize
       (site ? 0.86 : 0) + (hasSiteMats ? 0.6 : 0) + (siteNeed && inv.wood + inv.stone + inv.iron + inv.clay > 0 ? 0.28 : 0) + (agent.loyalty / 100 * 0.08) + (cold > 0.35 && site ? 0.12 : 0) + (site && site.type === 'campfire' ? 0.75 : 0), // build
       craftChance * 0.82 + (hasGearMats ? 0.3 : 0) + agent.genome.curiosity * 0.2 + (nearFire ? 0.08 : 0) + 0.06, // craft
@@ -2514,7 +2581,7 @@ export class AshenSim {
       if (a.dead) continue;
       const doc = this.doctrineOf(a);
       // --- biological aging & drives ---
-      a.age += dt / 13; // 1 year ≈ 13 seconds
+      a.age += dt / 60; // 1 year ≈ 60 seconds
       a.mateCd = Math.max(0, a.mateCd - dt);
       a.attackCd = Math.max(0, a.attackCd - dt);
       a.dopamine = Math.max(0, a.dopamine - dt * 0.3);
@@ -2535,18 +2602,18 @@ export class AshenSim {
 
       const winter = this.seasonIndex === 3;
       const wet = this.env.wet && !frozen;
-      const fireNear = this.nearStructure(a, ['campfire', 'kiln', 'forge', 'shrine'], 5.5);
-      const coldAmbient = winter ? 0.48 : this.nightFactor * 0.17 + (wet ? 0.12 : 0);
+      const fireNear = this.nearStructure(a, ['campfire', 'kiln', 'forge', 'shrine'], 7);
+      const coldAmbient = winter ? 0.34 : this.nightFactor * 0.17 + (wet ? 0.12 : 0);
       let coldGain = coldAmbient - (fireNear ? 0.92 : 0) - (a.cloak ? 0.15 : 0) - (a.armor > 0 ? 0.05 : 0) - 0.035;
       if (a.working > 0) coldGain -= 0.06;
-      if (coldGain > 0) a.cold = Math.min(100, a.cold + coldGain * dt * 4.2);
+      if (coldGain > 0) a.cold = Math.min(100, a.cold + coldGain * dt * 3.6);
       else a.cold = Math.max(0, a.cold + coldGain * dt * 6.2);
-      if (a.cold > 86) a.health -= dt * 0.95 * (1.2 - a.genome.coldResist);
+      if (a.cold > 88) a.health -= dt * 0.55 * (1.2 - a.genome.coldResist);
       if (a.hunger >= 100) a.health -= dt * 1.35;
       if (a.infection > 0) {
         a.health -= dt * (0.9 + (1 - a.genome.diseaseResist) * 1.15);
       } else if (a.hunger < 75 && a.cold < 70 && a.health < a.maxHealth) {
-        a.health = Math.min(a.maxHealth, a.health + dt * (0.35 + (this.nearStructure(a, ['campfire', 'shrine'], 6) ? 0.5 : 0)));
+        a.health = Math.min(a.maxHealth, a.health + dt * (0.5 + (this.nearStructure(a, ['campfire', 'shrine'], 7) ? 0.6 : 0)));
       }
       // hunger increases faster with cold / sprinting / poor metabolism
       const hungerRate = 0.52 * (0.65 + a.genome.metabolism * 0.75) * (winter ? 1.24 : 1) * (1 + (a.action === 'flee' ? 0.5 : 0)) * (doc === 'rune_fasting' ? 0.82 : 1);
@@ -2980,7 +3047,7 @@ export class AshenSim {
         else {
           a.facing = Math.atan2(dx, dz); a.working = 0.4;
           if (a.attackCd <= 0) {
-            a.attackCd = 1.05 + this.rand() * 0.3;
+            a.attackCd = 1.25 + this.rand() * 0.35;
             a.stamina -= 3.4;
             if (a.targetKey === 'animal') {
               const dmg = 3.5 + a.genome.muscle * 3.5 + (a.weapon ? WEAPONS[a.weapon].bonus * 2 : 0);
@@ -3100,9 +3167,9 @@ export class AshenSim {
     if (this.hasLaw('shrine_sanctuary') && (this.inSanctuary(a) || this.inSanctuary(b))) return;
     if (this.isTruceOfYears() && a.clan !== b.clan && a.clan !== 'outlaw' && b.clan !== 'outlaw') return;
     const w = a.weapon ? WEAPONS[a.weapon].bonus : 1;
-    const base = 5.6 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
+    const base = 3.4 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
     let dmg = base * w;
-    if (b.age < 16) dmg *= 0.65;
+    if (b.age < 16) dmg *= 0.55;
     if (b.armor > 0) dmg *= 0.68;
     if (b.cloak) dmg *= 0.92;
     if (b.action === 'rest' && b.stamina < 35) dmg *= 1.12;
@@ -3209,7 +3276,7 @@ export class AshenSim {
         const site = this.activeSite(c.id);
         if (!site) {
           const want = this.wantedStructure(c.id);
-          if (want) this.createSite(c, want);
+          if (want) this.createSite(c, want.type, want.settlement);
         }
       }
     }
@@ -3661,19 +3728,22 @@ export class AshenSim {
     if (this.holdingsReady) return;
     const used = new Set();
     for (const def of HOLDING_DEFS) {
-      const owner = this.clanMap[def.clan];
+      const owner = def.clan ? this.clanMap[def.clan] : null;
       let lord = null;
       if (def.kind === 'seat') lord = owner && owner.leaderId ? this.agent(owner.leaderId) : null;
       if (lord && (lord.dead || lord.clan !== def.clan)) lord = null;
-      if (!lord) lord = this.pickHoldingLord(def.clan, null, used, def.kind === 'seat');
-      if (!lord) lord = this.pickHoldingLord(def.clan, null, null, false);
+      if (!lord && def.clan) {
+        lord = this.pickHoldingLord(def.clan, null, used, def.kind === 'seat');
+        if (!lord) lord = this.pickHoldingLord(def.clan, null, null, false);
+      }
       if (lord) used.add(lord.id);
+      const claimed = !!def.clan;
       const h = {
         id: def.id, name: def.name, kind: def.kind, x: def.x, z: def.z,
-        ownerClan: def.clan, lordId: lord ? lord.id : null,
-        charter: false, taxRate: 1, fealty: 'sworn',
-        loyalty: this.initialHoldingLoyalty(lord), ambition: this.initialHoldingAmbition(lord),
-        wealth: 9 + this.rand() * 7, fort: 0, garrison: def.id === 'stoneford' ? 3 : 2, muster: 0, musterUntil: 0,
+        ownerClan: def.clan || null, lordId: lord ? lord.id : null,
+        charter: false, taxRate: 1, fealty: claimed ? 'sworn' : 'unclaimed',
+        loyalty: claimed ? this.initialHoldingLoyalty(lord) : 0, ambition: claimed ? this.initialHoldingAmbition(lord) : 0,
+        wealth: claimed ? 9 + this.rand() * 7 : 0, fort: 0, garrison: claimed ? (def.id === 'stoneford' ? 3 : 2) : 0, muster: 0, musterUntil: 0,
         guardIds: [],
         levyCalledUntil: 0, levyReadyAt: 0, levyCount: 0, leviesRaised: 0,
         taxArrears: 0, taxesPaid: 0, lastTaxDue: 0, lastTaxPaid: 0,
@@ -3688,7 +3758,9 @@ export class AshenSim {
     this.holdingsReady = true;
     this.lastKingIdForHoldings = this.kingId;
     this.refreshTitles();
-    this.log('The Valley Is Divided', 'Six holdings are named across the valley — Emberhold, Dunmoor, Cinderfell, Stoneford, Frostmere and Mistwood. Each chief or lord holds a seat and swears fealty to the High Crown, owing dues and warriors when the Crown calls.', 'politics', true);
+    const ownedCount = HOLDING_DEFS.filter(d => d.clan).length;
+    const openCount = HOLDING_DEFS.length - ownedCount;
+    this.log('The Valley Is Divided', `${HOLDING_DEFS.length} holdings are marked across the valley — Emberhold, Dunmoor, Cinderfell, Stoneford, Frostmere and Mistwood are held by the three clans, while ${openCount} more lie open and unclaimed. Each chief or lord swears fealty to the High Crown, owing dues and warriors when the Crown calls, and any house strong enough may claim the open land.`, 'politics', true);
   }
 
   assignHoldingGuard(h, count = 3, opts = {}) {
@@ -3905,6 +3977,11 @@ export class AshenSim {
       this.ensureHoldings(true);
       this.ensureHoldingGuards();
     }
+    this.crownAutoT = (this.crownAutoT || 0) - dt;
+    if (this.crownAutoT <= 0) {
+      this.crownAutoT = 6;
+      this.autoCrownLandRights();
+    }
     if (this.kingId !== this.lastKingIdForHoldings) {
       const was = this.lastKingIdForHoldings;
       this.lastKingIdForHoldings = this.kingId;
@@ -4031,14 +4108,15 @@ export class AshenSim {
   holdingReport() {
     const king = this.kingId ? this.agent(this.kingId) : null;
     const liege = king && !king.dead ? `High King ${king.name}` : 'the High Crown';
-    let chartered = 0, sworn = 0, refusing = 0, rebellious = 0, crown = 0, leviesOut = 0;
+    let chartered = 0, sworn = 0, refusing = 0, rebellious = 0, crown = 0, unclaimed = 0, leviesOut = 0;
     const holdings = this.holdings.map(h => {
       const lord = h.lordId ? this.agent(h.lordId) : null;
       const aliveLord = lord && !lord.dead ? lord : null;
       const owner = h.ownerClan ? this.clanMap[h.ownerClan] : null;
       const lordClan = aliveLord ? this.clanMap[aliveLord.clan] : null;
       let statusKey = 'sworn', statusLabel = 'Sworn';
-      if (!h.ownerClan || h.crownDomain) { statusKey = 'crown'; statusLabel = 'Crown demesne'; crown++; }
+      if (!h.ownerClan && !h.crownDomain && !h.lordId && h.fealty === 'unclaimed') { statusKey = 'unclaimed'; statusLabel = 'Unclaimed'; unclaimed++; }
+      else if (!h.ownerClan || h.crownDomain) { statusKey = 'crown'; statusLabel = 'Crown demesne'; crown++; }
       else if (!aliveLord) { statusKey = 'vacant'; statusLabel = 'Vacant'; }
       else if (h.fealty === 'refusing') { statusKey = 'refusing'; statusLabel = 'Refuses dues'; refusing++; }
       else if (h.fealty === 'rebellious') { statusKey = 'rebel'; statusLabel = 'In revolt'; rebellious++; }
@@ -4051,7 +4129,8 @@ export class AshenSim {
       if (levyOut > 0) leviesOut++;
       const neglected = this.time - h.lastRoyalAt > HOLDING_NEGLECT_AFTER;
       let note;
-      if (statusKey === 'crown') note = 'Held directly by the Crown — regrant it to a lord';
+      if (statusKey === 'unclaimed') note = 'Open land — no banner flies here yet. Claim it for a lord, or wait for a chiefdom to take it.';
+      else if (statusKey === 'crown') note = 'Held directly by the Crown — regrant it to a lord';
       else if (statusKey === 'vacant') note = `No living lord — dues ${taxDue.toFixed(1)}, levy ${levyDue}`;
       else if (statusKey === 'refusing') note = `Withholds dues · ${(h.taxArrears || 0).toFixed(1)} in arrears${neglected ? ' · neglected' : ''}`;
       else if (statusKey === 'rebel') note = `Oath broken ${Math.max(0, Math.floor(this.time - (h.rebelSince || this.time)))}s ago · ${(h.taxArrears || 0).toFixed(1)} in arrears`;
@@ -4059,8 +4138,8 @@ export class AshenSim {
       else note = `Dues ${taxDue.toFixed(1)} · ${h.charter ? 'by charter' : 'customary'} · sworn to ${liege}${neglected ? ' · neglected' : ''}${levyOut > 0 ? ` · levy out ${Math.ceil(levyOut)}s` : ''}`;
       return {
         id: h.id, name: h.name, kind: h.kind, x: h.x, z: h.z,
-        ownerId: h.ownerClan || null, ownerName: owner ? owner.name : 'Crown',
-        tint: owner ? owner.tint : '#c9a25c',
+        ownerId: h.ownerClan || null, ownerName: owner ? owner.name : (statusKey === 'unclaimed' ? 'Unclaimed' : 'Crown'),
+        tint: owner ? owner.tint : (statusKey === 'unclaimed' ? '#8ea08a' : '#c9a25c'),
         lordId: aliveLord ? aliveLord.id : null, lordName: aliveLord ? aliveLord.name : '',
         lordTitle: aliveLord ? this.holdingLordTitle(h, aliveLord) : '',
         lordClan: lordClan ? lordClan.name : '',
@@ -4077,7 +4156,7 @@ export class AshenSim {
     });
     return {
       kingId: this.kingId || null, kingName: king && !king.dead ? king.name : '', liege, holdings,
-      summary: { total: this.holdings.length, sworn, chartered, refusing, rebellious, crown, dues: this.crownDues, levies: this.royalLevies, leviesOut },
+      summary: { total: this.holdings.length, sworn, chartered, unclaimed, refusing, rebellious, crown, dues: this.crownDues, levies: this.royalLevies, leviesOut },
     };
   }
 
@@ -4199,6 +4278,94 @@ export class AshenSim {
     return { ok: true, msg: `${chosen.length} lev${chosen.length === 1 ? 'y musters' : 'ies muster'} from ${h.name}` };
   }
 
+  claimHolding(holdId, lordId) {
+    const h = this.holdingById(holdId);
+    if (!h) return { ok: false, msg: 'Holding not found' };
+    const lord = this.agent(Number(lordId));
+    if (!lord || lord.dead || lord.age < 16) return { ok: false, msg: 'Choose a living lord' };
+    if (lord.clan === 'outlaw') return { ok: false, msg: 'Outlaws hold no land' };
+    h.lordId = lord.id;
+    h.ownerClan = lord.clan;
+    h.crownDomain = false;
+    h.charter = false;
+    h.fealty = 'sworn';
+    h.loyalty = 64;
+    h.ambition = this.initialHoldingAmbition(lord);
+    h.taxRate = 1;
+    h.taxArrears = 0;
+    h.refuseSince = 0; h.rebelSince = 0;
+    h.muster = 0; h.musterUntil = 0;
+    h.levyCalledUntil = 0; h.levyReadyAt = 0;
+    h.lastRoyalAt = this.time;
+    h.lordSince = this.time;
+    h.wealth = Math.max(h.wealth || 0, 6 + this.rand() * 5);
+    h.garrison = Math.max(h.garrison || 0, 1);
+    const clan = this.clanMap[lord.clan];
+    this.log('New Land Is Claimed', `${lord.name} of the ${clan ? clan.name : 'clans'} raises a banner over ${h.name}, claiming the open country in the name of ${this.liegeName()}. Surveyors mark the bounds, and new hearths will rise there.`, 'politics', true);
+    this.refreshTitles();
+    return { ok: true, msg: `${h.name} claimed for ${lord.name}` };
+  }
+
+  autoCrownLandRights() {
+    if (!this.holdings || !this.holdings.length) return;
+    let charters = 0;
+    const unclaimed = [];
+    for (const h of [...this.holdings]) {
+      if (!h.ownerClan && !h.crownDomain && !h.lordId && h.fealty === 'unclaimed') { unclaimed.push(h); continue; }
+      if (!h.lordId || h.crownDomain) {
+        if (!h.crownDomain && !h.ownerClan) continue;
+        const cands = this.regrantCandidates(h.id);
+        if (!cands.length) continue;
+        let pick = null;
+        if (h.ownerClan) pick = cands.find(c => { const a = this.agent(c.id); return a && a.clan === h.ownerClan; }) || null;
+        if (!pick) pick = cands.find(c => !c.holding) || cands[0];
+        if (pick) this.regrantHolding(h.id, pick.id);
+        continue;
+      }
+      const lord = this.agent(h.lordId);
+      if (!lord || lord.dead) continue;
+      if (!h.charter && h.fealty === 'sworn' && this.time - (h.lordSince || 0) >= 18) {
+        if (charters < 1) { this.grantHoldingCharter(h.id); charters++; }
+        continue;
+      }
+      if (h.fealty === 'sworn' && this.time - (h.lastRoyalAt || 0) > 70) {
+        h.lastRoyalAt = this.time;
+      }
+      if ((h.fealty === 'refusing' || h.fealty === 'rebellious') && (h.taxRate || 1) > 1) {
+        this.setHoldingTax(h.id, 1);
+      }
+    }
+    if (unclaimed.length && this.rand() < 0.1) {
+      const ownedPts = [];
+      for (const h of this.holdings) if (h.ownerClan && this.clanMap[h.ownerClan]) ownedPts.push({ x: h.x, z: h.z, clan: h.ownerClan });
+      let pick = null, bestScore = Infinity;
+      for (const h of unclaimed) {
+        let d = Infinity;
+        for (const p of ownedPts) d = Math.min(d, Math.hypot(p.x - h.x, p.z - h.z));
+        if (!Number.isFinite(d)) d = 0;
+        const score = d + this.rand() * 8;
+        if (score < bestScore) { bestScore = score; pick = h; }
+      }
+      if (pick) {
+        const claimants = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && (c.pop || 0) >= 8 && c.leaderId && this.agent(c.leaderId) && !this.agent(c.leaderId).dead);
+        const ownedBy = (c) => this.holdings.filter(h => h.ownerClan === c.id).length;
+        const distTo = (c) => {
+          let best = Math.hypot(c.center[0] - pick.x, c.center[1] - pick.z);
+          for (const h of this.holdings) if (h.ownerClan === c.id) best = Math.min(best, Math.hypot(h.x - pick.x, h.z - pick.z));
+          return best;
+        };
+        claimants.sort((a, b) => (ownedBy(a) - ownedBy(b)) || (distTo(a) - distTo(b)));
+        const c = claimants[0];
+        if (c) {
+          const used = new Set(this.holdings.filter(x => x.lordId).map(x => x.lordId));
+          let lord = this.pickHoldingLord(c.id, null, used, false);
+          if (!lord) lord = this.agent(c.leaderId);
+          if (lord) this.claimHolding(pick.id, lord.id);
+        }
+      }
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Royal economy: treasury, stockpiles, construction and recruitment
   // ---------------------------------------------------------------------------
@@ -4279,13 +4446,12 @@ export class AshenSim {
     for (let tries = 0; tries < 28; tries++) {
       const a = this.rand() * 6.283;
       const rad = 1.9 + this.rand() * 2.8;
-      const px = clamp(x + Math.cos(a) * rad, -40, 40);
-      const pz = clamp(z + Math.sin(a) * rad, -40, 40);
-      if (isWater(px, pz)) continue;
-      if (this.structures.some(s => Math.hypot(s.x - px, s.z - pz) < (STRUCTURES[s.type]?.radius || 2) + 0.45)) continue;
-      return { x: px, z: pz };
+      const p = this.clampWorld(x + Math.cos(a) * rad, z + Math.sin(a) * rad);
+      if (isWater(p.x, p.z)) continue;
+      if (this.structures.some(s => Math.hypot(s.x - p.x, s.z - p.z) < (STRUCTURES[s.type]?.radius || 2) + 0.45)) continue;
+      return p;
     }
-    return { x: clamp(x + 1.6, -40, 40), z: clamp(z + 1.6, -40, 40) };
+    return this.clampWorld(x + 1.6, z + 1.6);
   }
 
   canAfford(cost) {
@@ -4319,7 +4485,6 @@ export class AshenSim {
   royalSiteFree(x, z, def) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
     if (Math.hypot(x, z) > WORLD_LIMIT - 2.5) return false;
-    if (isInNeutralBuffer(x, z, 2)) return false;
     if (isWater(x, z) || heightAt(x, z) < 0.42) return false;
     const radius = STRUCTURES[def.type]?.radius || 2.2;
     for (const s of this.structures) {
@@ -4489,6 +4654,103 @@ export class AshenSim {
     return a;
   }
 
+  crownBuildAnchors() {
+    const out = [];
+    const add = (x, z) => {
+      if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+      if (out.some(a => Math.hypot(a.x - x, a.z - z) < 3)) return;
+      out.push({ x, z });
+    };
+    const addClanLands = (clanId) => {
+      const cl = this.clanMap[clanId];
+      if (!cl || cl.id === 'outlaw' || cl.hidden) return;
+      add(cl.center[0], cl.center[1]);
+      for (const h of this.holdings || []) if (h.ownerClan === clanId && h.lordId) add(h.x, h.z);
+    };
+    if (this.campaign && this.campaign.rulerClan) addClanLands(this.campaign.rulerClan);
+    const king = this.kingId ? this.agent(this.kingId) : null;
+    if (king && !king.dead) addClanLands(king.clan);
+    for (const h of this.holdings || []) if (h.lordId && h.ownerClan) add(h.x, h.z);
+    if (!out.length) {
+      const mp = this.royalMusterPoint();
+      if (mp) add(mp.x, mp.z);
+    }
+    return out;
+  }
+
+  findCrownBuildSpot(def) {
+    for (const anchor of this.crownBuildAnchors()) {
+      for (let ring = 0; ring < 16; ring++) {
+        const rad = 4.2 + ring * 2.2;
+        const slots = 8 + ring * 2;
+        for (let i = 0; i < slots; i++) {
+          const a = (i / slots) * Math.PI * 2 + ring * 0.37;
+          const p = this.clampWorld(anchor.x + Math.cos(a) * rad, anchor.z + Math.sin(a) * rad);
+          if (this.royalSiteFree(p.x, p.z, def)) return p;
+        }
+      }
+    }
+    return null;
+  }
+
+  nextCrownBuildOrder() {
+    const counts = {};
+    const built = this.structures.filter(s => s.royal && s.built);
+    for (const s of built) counts[s.type] = (counts[s.type] || 0) + 1;
+    for (const j of this.royalBuildQueue) if (j.kind === 'build') counts[j.type] = (counts[j.type] || 0) + 1;
+    for (const type of ['farm', 'workshop', 'market', 'forge', 'keep']) {
+      if (!counts[type] && ROYAL_BUILDINGS[type]) return { kind: 'build', type };
+    }
+    const upgrading = new Set(this.royalBuildQueue.filter(j => j.kind === 'upgrade').map(j => j.structureId));
+    let best = null;
+    for (const s of built) {
+      const def = ROYAL_BUILDINGS[s.type];
+      if (!def) continue;
+      const lvl = s.level || 1;
+      if (lvl >= def.maxLevel || upgrading.has(s.id)) continue;
+      if (!best || lvl < (best.level || 1)) best = s;
+    }
+    if (best) return { kind: 'upgrade', structureId: best.id };
+    for (const type of ['farm', 'market', 'workshop']) {
+      if ((counts[type] || 0) < 2 && ROYAL_BUILDINGS[type]) return { kind: 'build', type };
+    }
+    return null;
+  }
+
+  autoCrownWorks(dt) {
+    this.crownWorksT = (this.crownWorksT || 0) - dt;
+    if (this.crownWorksT > 0) return;
+    this.crownWorksT = 7 + this.rand() * 4;
+    const reserve = 14 + Math.round((this.campaign?.treasuryGoal || 240) * 0.07);
+    if (this.royalBuildQueue.length < ROYAL_QUEUE_MAX) {
+      const order = this.nextCrownBuildOrder();
+      if (order && order.kind === 'build') {
+        const def = ROYAL_BUILDINGS[order.type];
+        if (def && this.canAfford(def.cost) && (this.treasury || 0) >= (def.cost.coin || 0) + reserve * 0.6) {
+          const spot = this.findCrownBuildSpot(def);
+          if (spot) this.queueBuild(def.id, spot.x, spot.z);
+        }
+      } else if (order && order.kind === 'upgrade') {
+        const s = this.structures.find(x => x.id === order.structureId && x.royal && x.built);
+        const def = s ? ROYAL_BUILDINGS[s.type] : null;
+        if (s && def) {
+          const cost = royalUpgradeCost(def, s.level || 1);
+          if (this.canAfford(cost) && (this.treasury || 0) >= (cost.coin || 0) + reserve * 0.6) this.upgradeStructure(s.id);
+        }
+      }
+    }
+    if (this.royalTrainQueue.length < 1) {
+      const troops = this.agents.filter(a => !a.dead && a.royalTroop).length;
+      if (troops < 3) {
+        for (const unitType of ['levy', 'archer', 'knight']) {
+          const def = ROYAL_UNITS[unitType];
+          if (!def) continue;
+          if (this.canAfford(def.cost) && (this.treasury || 0) >= (def.cost.coin || 0) + reserve) { this.recruitUnit(unitType); break; }
+        }
+      }
+    }
+  }
+
   updateRoyalEconomy(dt) {
     this.computeRoyalCaps();
     let taxRate = 0;
@@ -4531,6 +4793,7 @@ export class AshenSim {
     this.royalRates = { tax: taxRate, toll: tollRate, trade: tradeRate };
     this.processRoyalQueue(this.royalBuildQueue, dt, buildSpeed);
     this.processRoyalQueue(this.royalTrainQueue, dt, trainSpeed);
+    this.autoCrownWorks(dt);
   }
 
   royalReport() {
@@ -5261,7 +5524,7 @@ export class AshenSim {
       const monolith = this.monoliths.length > 0 && this.knows.has('faith');
       const clash = !!(a.doctrine && b.doctrine && a.doctrine !== b.doctrine);
       const pressure = this.weather.droughtT > 0 ? 0.25 : this.famineActive ? 0.22 : 0;
-      const chance = dtSafe(0.0015 + aggr * 0.0022 + hungry * 0.003 + pressure * 0.012 + (monolith ? 0.007 : 0) + (clash ? 0.008 : 0));
+      const chance = dtSafe(0.0006 + aggr * 0.0009 + hungry * 0.0012 + pressure * 0.004 + (monolith ? 0.002 : 0) + (clash ? 0.0025 : 0));
       if (this.rand() < chance) {
         this.setFeud(a.id, b.id, true, { quiet: true });
         const holy = monolith || clash;
@@ -5431,7 +5694,7 @@ export class AshenSim {
   placeMonolith(x, z) {
     if (this.cooldowns.monolith > 0) return false;
     this.cooldowns.monolith = 10;
-    x = clamp(x, -38, 38); z = clamp(z, -38, 38);
+    const mp = this.clampWorld(x, z); x = mp.x; z = mp.z;
     const m = { id: this.monolithId++, kind: 'monolith', x, z, y: groundHeight(x, z), amount: Infinity, alive: true, regrow: 0, respawn: 0, phase: this.rand() * 6, scale: 1.35 };
     this.monoliths.push(m);
     this.resources.push(m);
@@ -5552,10 +5815,12 @@ export class AshenSim {
     const targetClan = target ? target.clan : (opts.targetClan || null);
     let startX, startZ;
     if (typeof opts.startX === 'number' && typeof opts.startZ === 'number') {
-      startX = clamp(opts.startX, -40, 40); startZ = clamp(opts.startZ, -40, 40);
+      const sp = this.clampWorld(opts.startX, opts.startZ);
+      startX = sp.x; startZ = sp.z;
     } else {
       const c = clan.center; const a = this.rand() * Math.PI * 2; const rad = 1.4 + this.rand() * 1.8;
-      startX = clamp(c[0] + Math.cos(a) * rad, -40, 40); startZ = clamp(c[1] + Math.sin(a) * rad, -40, 40);
+      const sp = this.clampWorld(c[0] + Math.cos(a) * rad, c[1] + Math.sin(a) * rad);
+      startX = sp.x; startZ = sp.z;
     }
     const lookX = target ? target.x : (opts.steerX != null ? opts.steerX : startX + 1);
     const lookZ = target ? target.z : (opts.steerZ != null ? opts.steerZ : startZ + 1);
@@ -5813,8 +6078,8 @@ export class AshenSim {
     const dx = gx - wb.x, dz = gz - wb.z, d = Math.hypot(dx, dz);
     if (d < 0.001) return 0;
     const step = Math.min(d, speed * dt);
-    wb.x = clamp(wb.x + (dx / d) * step, -40, 40);
-    wb.z = clamp(wb.z + (dz / d) * step, -40, 40);
+    const wp = this.clampWorld(wb.x + (dx / d) * step, wb.z + (dz / d) * step);
+    wb.x = wp.x; wb.z = wp.z;
     wb.y = groundHeight(wb.x, wb.z);
     if (d > 0.3) wb.facing = Math.atan2(dx, dz);
     return Math.max(0, d - step);
@@ -5827,7 +6092,8 @@ export class AshenSim {
     const sr = STRUCTURES[target.type]?.radius || 2.5;
     let dx = attackerWb.x - target.x, dz = attackerWb.z - target.z;
     const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
-    const sx = clamp(target.x + dx * (sr + 3.0), -40, 40), sz = clamp(target.z + dz * (sr + 3.0), -40, 40);
+    const sp = this.clampWorld(target.x + dx * (sr + 3.0), target.z + dz * (sr + 3.0));
+    const sx = sp.x, sz = sp.z;
     const wb = this.createWarband(defClanId, {
       defending: true, protectStructureId: target.id, startX: sx, startZ: sz,
       targetClan: attackerWb.clan, quick: true,
@@ -6087,7 +6353,7 @@ export class AshenSim {
           let len = Math.hypot(dx, dz);
           if (len < 0.05) { dx = -Math.sin(wb.facing); dz = -Math.cos(wb.facing); len = 1; }
           const approach = sr + 4.2;
-          goal = { x: clamp(target.x + (dx / len) * approach, -40, 40), z: clamp(target.z + (dz / len) * approach, -40, 40) };
+          goal = this.clampWorld(target.x + (dx / len) * approach, target.z + (dz / len) * approach);
           wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
         } else if (wb.targetAgentId) {
           const ta = this.agent(wb.targetAgentId);
@@ -6688,7 +6954,7 @@ export class AshenSim {
       if (!ok) continue;
       return { x, z };
     }
-    return { x: clamp(site.x + 4.6, -39, 39), z: clamp(site.z + 2.2, -39, 39) };
+    return this.clampWorld(site.x + 4.6, site.z + 2.2);
   }
 
   pickMootElders(exclude) {
@@ -7246,8 +7512,10 @@ export class AshenSim {
     const meta = STRUCTURES[type];
     if (!meta) return null;
     const spot = this.pickCampaignSpot(clan, type);
+    const seat = (this.holdings || []).find(h => h.kind === 'seat' && Math.hypot(h.x - clan.center[0], h.z - clan.center[1]) < 2);
     const s = {
       id: this.structureId++, type, clan: clan.id, x: spot.x, z: spot.z, y: groundHeight(spot.x, spot.z),
+      holdId: seat ? seat.id : null,
       needs: {}, have: {}, built: true, progress: 1, version: 1, createdAt: this.time, workers: new Set(), near: null,
     };
     if (type === 'corral') this.initCorral(s);
@@ -7519,7 +7787,7 @@ export class AshenSim {
       }
       claim = {
         id: ++c.claimSeq, holdingId: h.id, lordId: lord.id, lordName: lord.name, holdingName: h.name,
-        demand, demandLabel, amount, description, createdAt: this.time, deadline: this.time + 42, isChief: false,
+        demand, demandLabel, amount, description, createdAt: this.time, deadline: this.time + 42, decideAt: this.time + 10 + this.rand() * 5, isChief: false,
       };
       h.ambition = clamp((h.ambition || 0) + 6, 0, 100);
     } else {
@@ -7535,7 +7803,7 @@ export class AshenSim {
         id: ++c.claimSeq, holdingId: null, lordId: rival.lord.id, lordName: rival.lord.name, holdingName: rival.clan.name,
         demand: 'coin', demandLabel: `a tribute of ${amount} coin`,
         description: `${rival.lord.name}, chief of the ${rival.clan.name}, disputes your house’s pre-eminence and demands a tribute of ${amount} coin.`,
-        createdAt: this.time, deadline: this.time + 42, isChief: true,
+        createdAt: this.time, deadline: this.time + 42, decideAt: this.time + 10 + this.rand() * 5, isChief: true,
       };
     }
     c.claims.push(claim);
@@ -7569,6 +7837,27 @@ export class AshenSim {
     else if (resolution === 'expired') text = `${claim.lordName} receives no answer to the claim over ${claim.holdingName}. The lord withholds dues and nurses the grievance — but your house still rules.`;
     else text = `${claim.lordName}’s claim over ${claim.holdingName} is refused. The lord’s oath curdles toward refusal, but the Crown does not yield.`;
     this.campaignLog(title, text, defied ? 'crisis' : 'politics', true);
+  }
+
+  campaignAutoAnswerClaim(claim) {
+    const c = this.campaign;
+    if (!c || !claim) return;
+    const h = claim.holdingId ? this.holdingById(claim.holdingId) : null;
+    const lord = claim.lordId ? this.agent(claim.lordId) : null;
+    let grant = false;
+    if (claim.demand === 'charter') {
+      grant = !!(h && lord && !lord.dead && h.lordId === lord.id && !h.charter);
+    } else if (claim.demand === 'tax') {
+      grant = !!(h && lord && !lord.dead && h.lordId === lord.id && (h.taxRate || 1) > 0.6);
+    } else if (claim.demand === 'coin') {
+      const reserve = 16 + Math.round((c.treasuryGoal || 240) * 0.08);
+      grant = (this.treasury || 0) >= claim.amount + reserve;
+    }
+    if (grant) {
+      const res = this.resolveCampaignClaim(claim.id, 'grant');
+      if (res && res.ok) return;
+    }
+    this.campaignSettleClaim(claim, 'defied');
   }
 
   resolveCampaignClaim(claimId, action) {
@@ -7647,10 +7936,10 @@ export class AshenSim {
     const c = this.campaign;
     if (!c || c.ended) return;
     for (const claim of [...c.claims]) {
-      if (claim.status !== 'open') continue;
       const h = claim.holdingId ? this.holdingById(claim.holdingId) : null;
       const satisfied = h && ((claim.demand === 'charter' && h.charter) || (claim.demand === 'tax' && (h.taxRate || 1) <= 0.6));
       if (satisfied) { this.campaignSettleClaim(claim, 'settled'); continue; }
+      if (this.time >= (claim.decideAt ?? claim.deadline)) { this.campaignAutoAnswerClaim(claim); continue; }
       if (this.time >= claim.deadline) this.campaignSettleClaim(claim, 'expired');
     }
     if (c.ended) return;
@@ -7664,7 +7953,6 @@ export class AshenSim {
       c.nextClaimAt = this.time + 54 + this.rand() * 24;
       if (!c.claims.length) this.campaignSpawnRivalClaim();
     }
-    this.campaignCheckEnd();
   }
 
   campaignStatus() {
@@ -7678,7 +7966,7 @@ export class AshenSim {
     const claims = c.claims.map(claim => ({
       id: claim.id, lordName: claim.lordName, holdingName: claim.holdingName,
       demand: claim.demand, demandLabel: claim.demandLabel, amount: claim.amount,
-      description: claim.description, remaining: Math.max(0, claim.deadline - this.time),
+      description: claim.description, auto: true, remaining: Math.max(0, (claim.decideAt ?? claim.deadline) - this.time),
     }));
     return {
       active: !!c.active && !c.ended, ended: !!c.ended, outcome: c.outcome, endReason: c.endReason || '',

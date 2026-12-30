@@ -4083,11 +4083,12 @@ void main() {
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.font = '700 22px Georgia, serif'; ctx.fillStyle = '#f3e9d7';
     ctx.fillText(h.name, 20, 34);
-    const owner = h.ownerClan && this.sim.clanMap[h.ownerClan] ? this.sim.clanMap[h.ownerClan].name : 'Crown';
+    const owner = h.ownerClan && this.sim.clanMap[h.ownerClan] ? this.sim.clanMap[h.ownerClan].name : (status.key === 'unclaimed' ? 'Unclaimed' : (status.key === 'vacant' ? 'No lord' : 'Crown'));
     ctx.font = '600 12.5px ui-monospace, monospace'; ctx.fillStyle = borderCss;
     ctx.fillText(`${owner} · ${status.label}`, 20, 55);
     ctx.font = '600 13px ui-monospace, monospace'; ctx.fillStyle = '#ecd08d';
-    ctx.fillText(`Wealth ${Math.round(h.wealth)} · Garrison ${h.garrison || 0}${h.muster ? ' +' + h.muster : ''}`, 20, 77);
+    if (status.key === 'unclaimed') ctx.fillText('Open land · no banner', 20, 77);
+    else ctx.fillText(`Wealth ${Math.round(h.wealth)} · Garrison ${h.garrison || 0}${h.muster ? ' +' + h.muster : ''}`, 20, 77);
     o.tex.needsUpdate = true;
   }
 
@@ -4102,7 +4103,7 @@ void main() {
       o.ribbon.visible = show; o.group.visible = show; o.label.visible = show;
       if (!show) continue;
       const status = holdingOverlayStatus(h, this.sim);
-      const clanColor = h.ownerClan && this.sim.clanMap[h.ownerClan] ? parseHexColor(this.sim.clanMap[h.ownerClan].tint) : 0xc9a25c;
+      const clanColor = h.ownerClan && this.sim.clanMap[h.ownerClan] ? parseHexColor(this.sim.clanMap[h.ownerClan].tint) : (status.key === 'unclaimed' ? status.color : 0xc9a25c);
       const ribbonColor = (status.key === 'sworn' || status.key === 'chartered') ? clanColor : status.color;
       o.ribbonMat.color.setHex(ribbonColor);
       o.ribbonMat.opacity = status.key === 'rebel' ? 0.86 : status.key === 'refusing' ? 0.72 : 0.56;
@@ -4313,6 +4314,7 @@ function parseHexColor(hex) {
 
 function holdingOverlayStatus(h, sim) {
   const lord = h.lordId ? sim.agent(h.lordId) : null;
+  if (!h.ownerClan && !h.crownDomain && !h.lordId && h.fealty === 'unclaimed') return { key: 'unclaimed', label: 'Unclaimed', color: 0x8ea08a };
   if (!h.ownerClan || h.crownDomain) return { key: 'crown', label: 'Crown demesne', color: 0xc9a25c };
   if (!lord || lord.dead) return { key: 'vacant', label: 'Vacant', color: 0x928a7c };
   if (h.fealty === 'rebellious') return { key: 'rebel', label: 'In revolt', color: 0xd45848 };
