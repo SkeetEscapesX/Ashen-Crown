@@ -123,7 +123,7 @@ function start() {
   const coarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
   if (coarsePointer && el.boxSelectBtn) el.boxSelectBtn.style.display = 'inline-flex';
   const hintOriginal = (coarsePointer || window.innerWidth <= 780)
-    ? 'Drag to pan <b>·</b> Tap a soul to select <b>·</b> Box or the command card commands groups'
+    ? 'Drag to pan <b>·</b> Pinch to zoom <b>·</b> Tap a soul or building to inspect'
     : 'Left-drag to select <b>·</b> Right-drag to pan <b>·</b> Scroll to zoom <b>·</b> Right-click to command';
   el.hint.innerHTML = hintOriginal;
   const panels = { realm: el.realmPanel, chronicle: el.chroniclePanel };
@@ -2655,6 +2655,9 @@ function start() {
     state.treeDims = null;
     setTimeout(() => { if (state.selected?.type === 'agent') updateInspector(true); }, 60);
   });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => { renderer.resize(); });
+  }
   // touchstart / pointerdown on canvas hides mobile panels & hint
   canvas.addEventListener('pointerdown', () => { closeMobilePanels(); hideHint(); });
 

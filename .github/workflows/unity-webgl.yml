@@ -1,25 +1,13 @@
 name: Unity WebGL Cloud Build
 
-# Builds the Unity project in the cloud with GameCI and publishes the playable
-# WebGL build to GitHub Pages, so it can be opened on a phone browser.
-# Requires repository secrets UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD
-# (see unity/CLOUD_BUILD.md).
+# Optional manual Unity build (artifact only). The static Three.js web build is
+# deployed to GitHub Pages by deploy-web.yml. Requires repository secrets
+# UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'unity/**'
-      - '.github/workflows/unity-webgl.yml'
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: unity-webgl-pages
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -67,28 +55,3 @@ jobs:
           name: AshenCrown-WebGL
           path: build/WebGL
           if-no-files-found: error
-
-      - name: Configure Pages
-        if: github.ref == 'refs/heads/main'
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
-      - name: Upload Pages artifact
-        if: github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: build/WebGL
-
-  deploy:
-    name: Deploy to GitHub Pages
-    needs: build
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy
-        id: deployment
-        uses: actions/deploy-pages@v4

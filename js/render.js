@@ -276,6 +276,10 @@ export class AshenRenderer {
     this.pinchZoom = this.zoom;
     this.placement = null;
     this.resourceUpdateTimer = 0;
+    this.touchMode = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || ('ontouchstart' in window);
+    this.tiltEl = null;
+    this.tiltKey = -1;
+    this.fogLayers = [];
 
     this.initRenderer();
     this.initScene();
@@ -289,6 +293,7 @@ export class AshenRenderer {
     this.buildRunestones();
     this.initWeather();
     this.initMist();
+    this.initFogLayers();
     this.initAtmosphereEmitters();
     this.initLights();
     this.initDomPlaceholders();
@@ -1229,6 +1234,67 @@ void main() {
       });
     }
     this.mistSystem = { sprites, placed: false };
+  }
+
+  initFogLayers() {
+    // Layered volumetric fog sheets: scrolling noise planes at several heights
+    // that give ground-hugging depth without the cost of raymarched fog on phones.
+    const mobile = window.innerWidth < 760;
+    const count = mobile ? 3 : 4;
+    this.fogLayers = [];
+    const geo = new THREE.PlaneGeometry(150, 150, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uColor: { value: new THREE.Color(0xdfe8f0) },
+          uOpacity: { value: 0 },
+          uSeed: { value: i * 3.17 + 0.73 },
+          uScroll: { value: 0.05 + i * 0.016 },
+          uDensity: { value: 0.5 + i * 0.07 },
+        },
+        vertexShader: `varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+        fragmentShader: `precision mediump float;
+uniform float uTime;
+uniform vec3 uColor;
+uniform float uOpacity;
+uniform float uSeed;
+uniform float uScroll;
+uniform float uDensity;
+varying vec2 vUv;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm2(vec2 p) {
+  return noise(p) * 0.58 + noise(p * 2.03 + vec2(11.7, 4.1)) * 0.27 + noise(p * 4.11 + vec2(2.3, 8.9)) * 0.15;
+}
+void main() {
+  vec2 p = vUv * 5.4;
+  float t = uTime * uScroll;
+  float n = fbm2(p + vec2(t * 0.45, -t * 0.22) + uSeed);
+  n = fbm2(p * 1.55 + vec2(n * 1.25 - t * 0.3, n * 0.85 + t * 0.16) + uSeed * 1.7);
+  float edge = 1.0 - smoothstep(0.16, 0.5, length(vUv - 0.5));
+  float a = smoothstep(1.0 - uDensity, 1.0, n) * edge * uOpacity;
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(uColor, a);
+}`,
+        transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 1;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.fogLayers.push({ mesh, mat, height: 2.4 + i * 3.2, sway: 0.5 + i * 0.32, phase: i * 1.9 });
+    }
   }
 
   makeParticleField(count, tex, blending) {
@@ -3367,7 +3433,15 @@ void main() {
     this.scene.fog.color.copy(gc.fog);
     this.scene.fog.density = env.fog + (env.snow > 0.2 ? 0.0022 : 0) + (env.rain > 0.2 ? 0.0008 : 0);
     this.groundMat.color.copy(gc.tint);
-    this.groundMat.roughness = 1.0 - env.mud * 0.28 - env.snowCover * 0.2;
+    // Slick mud sheen: rain, thaw mud and spring damp lower roughness and deepen the normal relief
+    const slickWet = clamp01((env.rain || 0) * 0.85 + (env.mud || 0) * 0.55 + (env.seasonIndex === 0 ? 0.12 : 0));
+    this.groundMat.roughness = clamp(1.0 - (env.mud || 0) * 0.34 - env.snowCover * 0.2 - (env.rain || 0) * 0.16, 0.4, 1.0);
+    if (this.groundMat.normalScale) this.groundMat.normalScale.set(0.9 + slickWet * 0.55, 0.9 + slickWet * 0.55);
+    this.mats.wood.roughness = 1 - slickWet * 0.2;
+    this.mats.woodDark.roughness = 0.94 - slickWet * 0.16;
+    this.mats.stone.roughness = 1 - slickWet * 0.28;
+    this.mats.stoneDark.roughness = 1 - slickWet * 0.28;
+    this.mats.stoneWall.roughness = 1 - slickWet * 0.28;
     this.updateTerrainSnow(env);
     // seasonal foliage colours
     const seasonIdx = clamp(Math.round(env.seasonIndex || 0), 0, 3);
@@ -3425,6 +3499,7 @@ void main() {
     this.syncWeather(dt, env, tx, tz);
     this.syncParticles(dt, env);
     this.syncMist(dt, env, tx, tz);
+    this.syncFogLayers(dt, env, tx, tz);
     this.syncAtmosphere(dt, env, tx, tz);
     this.syncGrade(env, palette, day);
     // firelight pool
@@ -3449,6 +3524,18 @@ void main() {
       arr[i + 2] = base[i + 2] * inv + sb * m;
     }
     attr.needsUpdate = true;
+  }
+
+  syncTiltShift() {
+    if (!this.tiltEl) this.tiltEl = document.getElementById('tiltShift');
+    if (!this.tiltEl) return;
+    // Subtle tilt-shift: strongest at the far edges of the isometric frame, easing off when zoomed right in
+    const zoomedOut = 1 - clamp01(this.zoom / 1.15);
+    const blur = clamp(1.1 + zoomedOut * 1.55 + (this.sim.env.rain || 0) * 0.2, 1.0, 3.0);
+    const key = Math.round(blur * 12);
+    if (key === this.tiltKey) return;
+    this.tiltKey = key;
+    this.tiltEl.style.setProperty('--tilt-blur', blur.toFixed(2) + 'px');
   }
 
   syncGrade(env, palette, day) {
@@ -3522,6 +3609,26 @@ void main() {
       m.sprite.visible = m.mat.opacity > 0.014;
     }
     this.mistSystem.placed = true;
+  }
+
+  syncFogLayers(dt, env, tx, tz) {
+    if (!this.fogLayers || !this.fogLayers.length) return;
+    const dawn = env.hour >= 4 && env.hour < 9 ? 0.1 : (env.hour >= 18 && env.hour < 22 ? 0.07 : 0);
+    const base = 0.055 + (env.rain || 0) * 0.17 + (env.snow || 0) * 0.1 + env.nightFactor * 0.06 + dawn + (env.seasonIndex === 2 ? 0.08 : 0);
+    const strength = clamp(base, 0.035, 0.32);
+    const gy = groundHeight(tx, tz);
+    for (const L of this.fogLayers) {
+      const u = L.mat.uniforms;
+      u.uTime.value = this.clock;
+      u.uColor.value.copy(this.gradeColor.mist);
+      u.uOpacity.value = strength * (0.82 + 0.18 * Math.sin(this.clock * 0.11 + L.phase));
+      L.mesh.position.set(
+        tx + Math.sin(this.clock * 0.045 + L.phase) * L.sway,
+        gy + L.height + Math.sin(this.clock * 0.08 + L.phase) * 0.18,
+        tz + Math.cos(this.clock * 0.04 + L.phase) * L.sway,
+      );
+      L.mesh.visible = u.uOpacity.value > 0.008;
+    }
   }
 
   spawnSmokeParticle(S, p, tx, tz) {
@@ -3711,7 +3818,8 @@ void main() {
     // agents first
     let best = null, bestD = 1e9;
     const ppu = this.pixelsPerUnit || 20;
-    const threshold = Math.max(20, ppu * 0.52);
+    const touch = this.touchMode;
+    const threshold = Math.max(touch ? 34 : 20, ppu * (touch ? 0.95 : 0.52));
     for (const a of this.sim.agents) {
       if (a.dead) continue;
       const p = this.projectPoint(a.x, a.y + 1.1 * (a.age < 16 ? 0.75 : 1), a.z);
@@ -3722,13 +3830,13 @@ void main() {
     // monoliths then structures
     for (const m of this.sim.monoliths) {
       const p = this.projectPoint(m.x, m.y + 2.4, m.z);
-      if (Math.hypot(clientX - p.x, clientY - p.y) < Math.max(26, ppu * 1.3)) return { type: 'monolith', monolith: m };
+      if (Math.hypot(clientX - p.x, clientY - p.y) < Math.max(touch ? 40 : 26, ppu * (touch ? 1.75 : 1.3))) return { type: 'monolith', monolith: m };
     }
     let bestS = null; bestD = 1e9;
     for (const s of this.sim.structures) {
       const meta = STRUCTURES[s.type];
       const p = this.projectPoint(s.x, groundHeight(s.x, s.z) + (s.built ? 0.8 : 0.5), s.z);
-      const r = Math.max(20, ppu * (s.built ? (meta.radius || 2) * 0.62 : 0.9));
+      const r = Math.max(touch ? 30 : 20, ppu * (s.built ? (meta.radius || 2) * (touch ? 0.86 : 0.62) : (touch ? 1.25 : 0.9)));
       const d = Math.hypot(clientX - p.x, clientY - p.y);
       if (d < r && d < bestD) { bestD = d; bestS = s; }
     }
@@ -4237,6 +4345,7 @@ void main() {
       }
     }
     this.syncEnvironment(dt);
+    this.syncTiltShift();
   }
 
   render() {
