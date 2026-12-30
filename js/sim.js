@@ -658,6 +658,10 @@ export class AshenSim {
     this.warbandSeq = 0;
     this.warbandCooldown = {};
     this.warbandCheckT = 0;
+    this.wars = [];
+    this.warSeq = 0;
+    this.warCheckT = 5 + this.rand() * 3;
+    this.warMemory = {};
     this.arrows = [];
 
     this.moot = null;
@@ -1593,9 +1597,9 @@ export class AshenSim {
     if (!b || b.dead || a === b) return false;
     if (a.clan === b.clan) return false;
     if (a.clan === 'outlaw' || b.clan === 'outlaw') return true;
-    if (this.isTruceOfYears()) return false;
+    if (this.isTruceOfYears() && !this.warActiveBetween(a.clan, b.clan)) return false;
     const key = [a.clan, b.clan].sort().join('|');
-    return this.feuds.has(key);
+    return this.feuds.has(key) || !!this.warActiveBetween(a.clan, b.clan);
   }
   setFeud(a, b, on, opts = {}) {
     const key = [a, b].sort().join('|');
@@ -1683,11 +1687,18 @@ export class AshenSim {
     }
     const sharedScarcity = clamp01((deficitOverlap / Math.max(1, totalNeed)) * 1.6);
     const resourceCompetition = clamp01(sharedScarcity + neutralContest * 0.2);
-    let score = 50 + (relation - 50) * 0.4 + (pact ? 28 : 0) - (feud ? 45 : 0) - borderFriction * 24 - resourceCompetition * 20;
+    const activeWar = this.warActiveBetween(a.id, b.id);
+    const warMem = this.warMemoryFor(a.id, b.id);
+    const rememberedTruce = !!(warMem.remembered && warMem.truceUntil > this.time);
+    const grudge = warMem.remembered ? Math.min(6, warMem.grudges || 0) : 0;
+    let score = 50 + (relation - 50) * 0.4 + (pact ? 28 : 0) - (feud ? 45 : 0) - (activeWar ? 42 : 0) - grudge * 4 + (rememberedTruce ? 5 : 0) - borderFriction * 24 - resourceCompetition * 20;
     if (this.isTruceOfYears()) score += 6;
     score = clamp(score, 0, 100);
     const stance = score >= 68 ? 'Allied' : score <= 34 ? 'Hostile' : 'Neutral';
     const notes = [];
+    if (activeWar) notes.push('At war for land');
+    if (rememberedTruce) notes.push('Truce remembered');
+    else if (grudge >= 1) notes.push('Old grudge');
     if (feud) notes.push('Active feud');
     if (pact) notes.push('Trade pact');
     if (doctrineClash) notes.push('Doctrine clash');
@@ -1698,7 +1709,8 @@ export class AshenSim {
       key, a: a.id, b: b.id, aName: a.name, bName: b.name, aTint: a.tint, bTint: b.tint,
       stance, score: Math.round(score), relation: Math.round(relation),
       borderFriction: Math.round(borderFriction * 100), resourceCompetition: Math.round(resourceCompetition * 100),
-      feud, pact, borderDistance: Math.round(minD), note: notes.join(' · '),
+      feud, pact, war: !!activeWar, truceRemembered: rememberedTruce, grudge,
+      borderDistance: Math.round(minD), note: notes.join(' · '),
     };
   }
 
@@ -2407,6 +2419,7 @@ export class AshenSim {
     this.updateFaith(dt);
     this.updateHusbandry(dt);
     this.updateWarbands(dt);
+    this.updateWars(dt);
     this.updateArrows(dt);
     this.updateClans(dt);
     this.updateTrade(dt);
@@ -4114,10 +4127,14 @@ export class AshenSim {
       const aliveLord = lord && !lord.dead ? lord : null;
       const owner = h.ownerClan ? this.clanMap[h.ownerClan] : null;
       const lordClan = aliveLord ? this.clanMap[aliveLord.clan] : null;
+      const activeWar = (this.wars || []).find(w => w.status === 'active' && w.defender === h.ownerClan && w.targets.includes(h.id));
+      const contested = !!h.contested;
       let statusKey = 'sworn', statusLabel = 'Sworn';
       if (!h.ownerClan && !h.crownDomain && !h.lordId && h.fealty === 'unclaimed') { statusKey = 'unclaimed'; statusLabel = 'Unclaimed'; unclaimed++; }
       else if (!h.ownerClan || h.crownDomain) { statusKey = 'crown'; statusLabel = 'Crown demesne'; crown++; }
       else if (!aliveLord) { statusKey = 'vacant'; statusLabel = 'Vacant'; }
+      else if (contested) { statusKey = 'contested'; statusLabel = 'Contested'; }
+      else if (activeWar) { statusKey = 'besieged'; statusLabel = 'Besieged'; }
       else if (h.fealty === 'refusing') { statusKey = 'refusing'; statusLabel = 'Refuses dues'; refusing++; }
       else if (h.fealty === 'rebellious') { statusKey = 'rebel'; statusLabel = 'In revolt'; rebellious++; }
       else if (h.fealty === 'independent') { statusKey = 'independent'; statusLabel = 'Independent'; }
@@ -4132,6 +4149,8 @@ export class AshenSim {
       if (statusKey === 'unclaimed') note = 'Open land — no banner flies here yet. Claim it for a lord, or wait for a chiefdom to take it.';
       else if (statusKey === 'crown') note = 'Held directly by the Crown — regrant it to a lord';
       else if (statusKey === 'vacant') note = `No living lord — dues ${taxDue.toFixed(1)}, levy ${levyDue}`;
+      else if (statusKey === 'contested') note = `Contested holding — held by the ${owner ? owner.name : 'occupier'}, while the ${this.clanMap[h.contestedFrom]?.name || 'old house'} still press their claim${h.contestedUntil ? ` · settles in ${Math.max(0, Math.ceil(h.contestedUntil - this.time))}s` : ''}`;
+      else if (statusKey === 'besieged') note = `At war — the ${activeWar.attackerName} besiege ${h.name}; war progress ${Math.round(activeWar.progress)}%`;
       else if (statusKey === 'refusing') note = `Withholds dues · ${(h.taxArrears || 0).toFixed(1)} in arrears${neglected ? ' · neglected' : ''}`;
       else if (statusKey === 'rebel') note = `Oath broken ${Math.max(0, Math.floor(this.time - (h.rebelSince || this.time)))}s ago · ${(h.taxArrears || 0).toFixed(1)} in arrears`;
       else if (statusKey === 'independent') note = 'Sworn to no liege — pays no dues and answers no levy';
@@ -4151,12 +4170,13 @@ export class AshenSim {
         taxDue, taxPaid: h.lastTaxPaid || 0, taxArrears: h.taxArrears || 0,
         levyOut, levyCalled: levyOut > 0,
         neglected, liege, note,
+        contested, contestedUntil: h.contestedUntil || 0, warTarget: activeWar ? activeWar.id : null,
         candidates: this.regrantCandidates(h.id),
       };
     });
     return {
       kingId: this.kingId || null, kingName: king && !king.dead ? king.name : '', liege, holdings,
-      summary: { total: this.holdings.length, sworn, chartered, unclaimed, refusing, rebellious, crown, dues: this.crownDues, levies: this.royalLevies, leviesOut },
+      summary: { total: this.holdings.length, sworn, chartered, unclaimed, refusing, rebellious, crown, dues: this.crownDues, levies: this.royalLevies, leviesOut, contested: holdings.filter(h => h.contested).length, besieged: holdings.filter(h => h.statusKey === 'besieged').length },
     };
   }
 
@@ -5743,6 +5763,422 @@ export class AshenSim {
     return this.warbands.find(w => w.id === id && w.state !== 'disbanded') || null;
   }
 
+  // ---------------------------------------------------------------------------
+  // Wars for Land: chiefdoms declare formal wars over neighboring holdings
+  // ---------------------------------------------------------------------------
+
+  warKey(a, b) { return [a, b].sort().join('|'); }
+
+  warActiveBetween(a, b) {
+    if (!a || !b || a === b || !this.wars) return null;
+    return this.wars.find(w => w.status === 'active' && ((w.attacker === a && w.defender === b) || (w.attacker === b && w.defender === a))) || null;
+  }
+
+  warMemoryFor(a, b) {
+    const key = this.warKey(a, b);
+    if (!this.warMemory[key]) {
+      this.warMemory[key] = { houses: [a, b], wars: 0, grudges: 0, truceUntil: 0, lastOutcome: null, lastEnd: -999, remembered: false };
+    }
+    return this.warMemory[key];
+  }
+
+  warStrength(clanId) {
+    const clan = this.clanMap[clanId];
+    if (!clan || clan.pop <= 0) return 0;
+    let fighters = 0;
+    for (const a of this.agents) {
+      if (a.dead || a.clan !== clanId || a.age < 16) continue;
+      fighters += 1 + (a.weapon ? 0.45 : 0) + (a.armor ? 0.35 : 0) + (a.warbandId ? 0.5 : 0);
+    }
+    let land = 0;
+    for (const h of this.holdings) {
+      if (h.ownerClan !== clanId) continue;
+      land += 2.2 + (h.garrison || 0) * 0.16 + (h.wealth || 0) * 0.016 + (h.charter ? 0.8 : 0);
+    }
+    return fighters + land + (clan.pop || 0) * 0.08;
+  }
+
+  warAmbition(clanId) {
+    const clan = this.clanMap[clanId];
+    if (!clan) return 0;
+    const leader = clan.leaderId ? this.agent(clan.leaderId) : null;
+    const g = leader && !leader.dead ? (leader.genome.dominance * 45 + leader.genome.greed * 45 + (leader.dominance || 0) * 0.1) : 28;
+    let amb = 0, n = 0;
+    for (const h of this.holdings) if (h.ownerClan === clanId) { amb += h.ambition || 0; n++; }
+    return clamp(g * 0.55 + (n ? amb / n : 30) * 0.45, 0, 100);
+  }
+
+  warBorderInfo(attackerId, defenderId) {
+    let best = Infinity, pairs = 0;
+    for (const a of this.holdings) {
+      if (a.ownerClan !== attackerId) continue;
+      for (const d of this.holdings) {
+        if (d.ownerClan !== defenderId) continue;
+        const dist = Math.hypot(a.x - d.x, a.z - d.z);
+        if (dist <= 58) pairs++;
+        if (dist < best) best = dist;
+      }
+    }
+    return { minDist: best, pairs, pressure: Number.isFinite(best) ? clamp01(1 - best / 60) + Math.min(0.35, pairs * 0.12) : 0 };
+  }
+
+  warNeighborTargets(attackerId, defenderId, maxTargets = 2) {
+    const cand = [];
+    for (const d of this.holdings) {
+      if (d.ownerClan !== defenderId || d.contested) continue;
+      let nearest = Infinity;
+      for (const a of this.holdings) {
+        if (a.ownerClan !== attackerId) continue;
+        const dist = Math.hypot(a.x - d.x, a.z - d.z);
+        if (dist < nearest) nearest = dist;
+      }
+      if (nearest <= 58) cand.push({ h: d, dist: nearest });
+    }
+    cand.sort((x, y) => x.dist - y.dist);
+    return cand.slice(0, maxTargets).map(c => c.h.id);
+  }
+
+  canDeclareWar(attackerId, defenderId, opts = {}) {
+    const A = this.clanMap[attackerId], D = this.clanMap[defenderId];
+    if (!A || !D || A.id === 'outlaw' || D.id === 'outlaw' || A.hidden || D.hidden) return { ok: false, reason: 'invalid' };
+    if ((A.pop || 0) < 8 || (D.pop || 0) < 6) return { ok: false, reason: 'pop' };
+    if (this.warActiveBetween(attackerId, defenderId)) return { ok: false, reason: 'already' };
+    if (this.wars.some(w => w.status === 'active' && w.attacker === attackerId)) return { ok: false, reason: 'busy' };
+    const mem = this.warMemoryFor(attackerId, defenderId);
+    if (mem.truceUntil > this.time) return { ok: false, reason: 'truce' };
+    if (!opts.ignoreEarly && this.time < 180) return { ok: false, reason: 'early' };
+    const border = this.warBorderInfo(attackerId, defenderId);
+    if (!Number.isFinite(border.minDist) || border.minDist > 58) return { ok: false, reason: 'border' };
+    const targets = this.warNeighborTargets(attackerId, defenderId, 1);
+    if (!targets.length) return { ok: false, reason: 'targets' };
+    const ambition = this.warAmbition(attackerId);
+    const grudge = mem.remembered ? Math.min(4, mem.grudges || 0) : 0;
+    const needAmb = Math.max(26, 46 - grudge * 5 - (mem.lastOutcome === 'annexed' && mem.houses && mem.houses[0] === defenderId ? 4 : 0));
+    if (ambition < needAmb) return { ok: false, reason: 'ambition' };
+    const strA = this.warStrength(attackerId), strD = this.warStrength(defenderId);
+    if (strA < strD * (opts.ignoreStrength ? 0.6 : 0.8)) return { ok: false, reason: 'strength' };
+    return { ok: true, border, targets, ambition, strA, strD };
+  }
+
+  declareWar(attackerId, defenderId, info = null) {
+    const chk = info && info.ok ? info : this.canDeclareWar(attackerId, defenderId);
+    if (!chk.ok) return null;
+    const A = this.clanMap[attackerId], D = this.clanMap[defenderId];
+    if (!A || !D) return null;
+    const maxTargets = chk.strA > chk.strD * 1.35 ? 2 : 1;
+    const targets = this.warNeighborTargets(attackerId, defenderId, maxTargets);
+    if (!targets.length) return null;
+    const war = {
+      id: ++this.warSeq, attacker: attackerId, defender: defenderId,
+      attackerName: A.name, defenderName: D.name,
+      targets, progress: 18, status: 'active',
+      startedAt: this.time, lastActionAt: this.time,
+      captures: [], settleAt: 0, battles: 0,
+      truceAtStart: this.isTruceOfYears(),
+      initialAttackerHolds: this.holdings.filter(h => h.ownerClan === attackerId).length,
+      initialDefenderHolds: this.holdings.filter(h => h.ownerClan === defenderId).length,
+      stallT: 0, lullT: 0,
+    };
+    this.wars.push(war);
+    for (const id of targets) {
+      const h = this.holdingById(id);
+      if (h) { h.warTarget = war.id; h.warAttacker = attackerId; }
+    }
+    this.setFeud(attackerId, defenderId, true, { quiet: true });
+    const wb = this.launchWarWarband(war);
+    // The defenders call their own host to meet the invaders in the field
+    if (!this.warbands.some(w => w.clan === defenderId && w.state !== 'disbanded')) {
+      const atkWb = wb || this.warbands.find(w => w.warId === war.id && w.clan === attackerId);
+      const defWb = this.createWarband(defenderId, {
+        targetAgentId: atkWb ? atkWb.leaderId : null, targetClan: attackerId,
+        playerControlled: false, size: chk.strD > chk.strA ? 7 : 5, silentLog: true,
+      });
+      if (defWb) { defWb.warRole = 'defender'; defWb.interceptWarId = war.id; this.warbandCooldown[defenderId] = this.time + 70; }
+    }
+    war.warbandId = wb ? wb.id : null;
+    const targetNames = targets.map(id => this.holdingById(id)?.name).filter(Boolean).join(' and ');
+    this.log('War for Land Is Declared', `Ambition and border pressure boil over between the ${A.name} and the ${D.name}. ${chk.strA >= chk.strD ? 'Counting their warbands the stronger' : 'Trusting to boldness and a narrow frontier'}, the ${A.name} press a claim on ${targetNames}, and their war host marches under the clan’s war banner. The ${D.name} call their own banners to meet them.`, 'war', true);
+    return war;
+  }
+
+  launchWarWarband(war) {
+    if (!war || war.status !== 'active') return null;
+    const holding = war.targets.map(id => this.holdingById(id)).find(h => h && h.ownerClan === war.defender && !h.contested);
+    if (!holding) return null;
+    if (this.warbands.some(w => w.clan === war.attacker && w.state !== 'disbanded' && w.playerControlled)) return null;
+    let wb = this.warbands.find(w => w.clan === war.attacker && w.state !== 'disbanded' && w.state !== 'returning' && w.state !== 'retreating');
+    if (!wb) wb = this.warbands.find(w => w.clan === war.attacker && w.state !== 'disbanded');
+    if (wb) {
+      wb.warId = war.id; wb.targetHoldingId = holding.id; wb.targetStructureId = null; wb.targetAgentId = null; wb.targetClan = war.defender;
+      wb.steerX = null; wb.steerZ = null; wb.ram = null; wb.siegeCamp = null; wb.holdingSiege = null;
+      wb.playerControlled = false; wb.defending = false; wb.warRole = 'attacker';
+      if (wb.state === 'returning' || wb.state === 'retreating' || wb.state === 'holding' || wb.state === 'steered') wb.state = 'march';
+    } else {
+      wb = this.createWarband(war.attacker, { targetClan: war.defender, targetHoldingId: holding.id, warId: war.id, playerControlled: false, size: 6, silentLog: true });
+      if (wb) wb.warRole = 'attacker';
+    }
+    if (wb) { wb.warId = war.id; wb.targetHoldingId = holding.id; war.warbandId = wb.id; }
+    return wb;
+  }
+
+  warTakeHolding(war, h, wb, fromKeep = false) {
+    if (!war || war.status !== 'active' || !h) return false;
+    if (h.ownerClan !== war.defender) return false;
+    const prevOwner = h.ownerClan;
+    const A = this.clanMap[war.attacker];
+    h.ownerClan = war.attacker;
+    h.crownDomain = false; h.charter = false; h.fealty = 'sworn';
+    h.contested = false; h.contestedBy = null; h.contestedFrom = null; h.contestedUntil = 0;
+    h.taxArrears = 0; h.refuseSince = 0; h.rebelSince = 0; h.muster = 0; h.musterUntil = 0;
+    h.lastRoyalAt = this.time; h.lordSince = this.time;
+    delete h.warTarget; delete h.warAttacker;
+    const newLord = A && A.leaderId ? this.agent(A.leaderId) : null;
+    if (newLord && !newLord.dead && newLord.clan === war.attacker) {
+      h.lordId = newLord.id;
+      h.loyalty = this.initialHoldingLoyalty(newLord);
+      h.ambition = this.initialHoldingAmbition(newLord);
+    } else {
+      const used = new Set(this.holdings.filter(x => x !== h && x.lordId).map(x => x.lordId));
+      const lord = this.pickHoldingLord(war.attacker, null, used, false);
+      if (lord) { h.lordId = lord.id; h.loyalty = this.initialHoldingLoyalty(lord); h.ambition = this.initialHoldingAmbition(lord); }
+    }
+    h.garrison = Math.max(1, Math.min(4, Math.floor((h.garrison || 2) * 0.5)));
+    h.wealth = Math.max(0, (h.wealth || 0) * 0.7);
+    war.captures.push({ holdingId: h.id, name: h.name, fromClan: prevOwner, toClan: war.attacker, at: this.time, fromKeep: !!fromKeep });
+    war.progress = clamp(war.progress + (fromKeep ? 38 : 45), 0, 100);
+    war.lastActionAt = this.time;
+    const remaining = war.targets.map(id => this.holdingById(id)).filter(x => x && x.ownerClan === war.defender && !x.contested);
+    if (war.progress >= 100 || !remaining.length) war.settleAt = this.time + 9;
+    const defName = this.clanMap[prevOwner]?.name || 'the defenders';
+    this.log('A Holding Is Taken', `${wb ? wb.name : 'The ' + (A ? A.name : 'invaders') + ' host'} breaks the defences of ${h.name}. The ${defName} banner is torn down and the ${A ? A.name : 'attacker'} war banner rises over the walls. Borders shift with the smoke, and the war for land presses on.`, 'war', true);
+    this.refreshTitles();
+    return true;
+  }
+
+  settleWar(war, outcomeOverride = null) {
+    if (!war || war.status !== 'active') return null;
+    war.status = 'ended'; war.endedAt = this.time;
+    const captures = war.captures.slice();
+    let outcome = outcomeOverride;
+    if (!outcome) {
+      if (!captures.length) outcome = 'white';
+      else {
+        const p = war.progress, roll = this.rand();
+        if (p >= 88) outcome = 'annexed';
+        else if (p >= 64) outcome = roll < 0.55 ? 'annexed' : roll < 0.86 ? 'contested' : 'returned';
+        else if (p >= 44) outcome = roll < 0.32 ? 'annexed' : roll < 0.72 ? 'contested' : 'returned';
+        else outcome = roll < 0.22 ? 'contested' : 'returned';
+      }
+    }
+    war.outcome = outcome;
+    const A = this.clanMap[war.attacker], D = this.clanMap[war.defender];
+    const annexNames = [], returnedNames = [], contestedNames = [];
+    for (const cap of captures) {
+      const h = this.holdingById(cap.holdingId);
+      if (!h) continue;
+      if (outcome === 'annexed') {
+        h.ownerClan = war.attacker; h.contested = false; h.contestedBy = null; h.contestedFrom = null; h.contestedUntil = 0; h.fealty = 'sworn';
+        annexNames.push(h.name);
+      } else if (outcome === 'returned') {
+        const backClan = this.clanMap[cap.fromClan || war.defender];
+        if (!backClan || backClan.id === 'outlaw' || (backClan.pop || 0) <= 0) {
+          // The old house is gone — the land stays with its occupier
+          h.ownerClan = war.attacker; h.contested = false; h.contestedBy = null; h.contestedFrom = null; h.contestedUntil = 0; h.fealty = 'sworn';
+          annexNames.push(h.name);
+          continue;
+        }
+        h.ownerClan = cap.fromClan || war.defender;
+        h.contested = false; h.contestedBy = null; h.contestedFrom = null; h.contestedUntil = 0;
+        h.crownDomain = false; h.charter = false; h.fealty = 'sworn';
+        h.lordId = null; h.loyalty = 52; h.ambition = 25; h.lastRoyalAt = this.time; h.lordSince = this.time;
+        h.wealth = Math.max(0, (h.wealth || 0) * 0.85);
+        const holderClan = this.clanMap[h.ownerClan];
+        const used = new Set(this.holdings.filter(x => x !== h && x.lordId).map(x => x.lordId));
+        let lord = null;
+        if (holderClan) {
+          if (h.kind === 'seat' && holderClan.leaderId) {
+            const ld = this.agent(holderClan.leaderId);
+            if (ld && !ld.dead && ld.clan === h.ownerClan) lord = ld;
+          }
+          if (!lord) lord = this.pickHoldingLord(h.ownerClan, null, used, false);
+        }
+        if (lord) { h.lordId = lord.id; h.loyalty = this.initialHoldingLoyalty(lord); h.ambition = this.initialHoldingAmbition(lord); }
+        returnedNames.push(h.name);
+      } else if (outcome === 'contested') {
+        h.ownerClan = war.attacker;
+        h.contested = true; h.contestedBy = war.attacker; h.contestedFrom = war.defender;
+        h.contestedSince = this.time; h.contestedUntil = this.time + 150;
+        h.fealty = 'sworn'; h.loyalty = clamp((h.loyalty || 50) - 14, 10, 100);
+        contestedNames.push(h.name);
+      }
+    }
+    for (const h of this.holdings) {
+      if (h.warTarget === war.id) { delete h.warTarget; delete h.warAttacker; }
+    }
+    const mem = this.warMemoryFor(war.attacker, war.defender);
+    mem.wars++;
+    mem.remembered = true;
+    mem.lastEnd = this.time;
+    mem.lastOutcome = outcome;
+    const truceLen = outcome === 'annexed' ? 85 + this.rand() * 45 : outcome === 'contested' ? 70 + this.rand() * 35 : outcome === 'returned' ? 60 + this.rand() * 30 : 50 + this.rand() * 25;
+    war.truceUntil = this.time + truceLen;
+    mem.truceUntil = war.truceUntil;
+    if (outcome === 'annexed') mem.grudges = Math.min(6, (mem.grudges || 0) + 2);
+    else if (outcome === 'contested') mem.grudges = Math.min(6, (mem.grudges || 0) + 1);
+    else if (outcome === 'returned') mem.grudges = Math.min(6, (mem.grudges || 0) + 0.5);
+    this.setFeud(war.attacker, war.defender, false);
+    for (const wb of [...this.warbands]) {
+      if (wb.warId === war.id || wb.interceptWarId === war.id) {
+        wb.warId = null; wb.interceptWarId = null; wb.targetHoldingId = null; wb.holdingSiege = null;
+        wb.targetStructureId = null; wb.targetAgentId = null; wb.targetClan = null; wb.ram = null; wb.siegeCamp = null;
+        if (!wb.playerControlled) wb.state = 'returning';
+        else if (wb.state === 'siegeHold') wb.state = 'holding';
+      }
+    }
+    const aName = A ? A.name : 'the attackers', dName = D ? D.name : 'the defenders';
+    let title, text;
+    if (outcome === 'annexed') {
+      title = 'Peace Is Settled — The Land Is Annexed';
+      text = `${annexNames.join(' and ')} now fly the banner of the ${aName} by the peace settlement. The ${dName} yield the conquered land, and a truce of ${Math.round(truceLen)}s is sworn. Both houses will remember this war.`;
+    } else if (outcome === 'returned') {
+      title = 'Peace Is Settled — The Land Is Returned';
+      text = `${returnedNames.join(' and ')} are handed back to the ${dName}. The ${aName} withdraw their war host with little to show for the blood spilled. A truce is sworn, though the houses remember the quarrel.`;
+    } else if (outcome === 'contested') {
+      title = 'Peace Is Settled — The Land Is Contested';
+      text = `${contestedNames.join(' and ')} remain in the grip of the ${aName}, but the ${dName} do not yield their claim. The holding is left contested and both houses vow to press it again. A truce is sworn and remembered.`;
+    } else {
+      title = 'Peace Is Settled — White Peace';
+      text = `No holding changed hands. The ${aName} and the ${dName} swear a white peace after marching and watching one another across the border. Both houses remember the quarrel and the truce.`;
+    }
+    this.log(title, text, 'war', true);
+    this.refreshTitles();
+    war.progress = outcome === 'annexed' ? 100 : outcome === 'contested' ? 70 : outcome === 'returned' ? 35 : 12;
+    return outcome;
+  }
+
+  updateWars(dt) {
+    if (!this.wars) return;
+    // Contested holdings cool off and settle quietly into their occupier's rule
+    for (const h of this.holdings) {
+      if (h.contested && h.contestedUntil && this.time >= h.contestedUntil) {
+        const fromName = this.clanMap[h.contestedFrom]?.name || 'the old house';
+        h.contested = false; h.contestedUntil = 0;
+        this.log('A Contested Holding Settles', `${h.name} passes quietly into the hands of the ${this.clanMap[h.ownerClan]?.name || 'new lord'}; the bitter claim of the ${fromName} is laid aside for now.`, 'politics', false);
+      }
+    }
+    for (const war of [...this.wars]) {
+      if (war.status !== 'active') continue;
+      if (war.settleAt && this.time >= war.settleAt) { this.settleWar(war); continue; }
+      const remaining = war.targets.map(id => this.holdingById(id)).filter(h => h && h.ownerClan === war.defender && !h.contested);
+      if (!remaining.length && war.captures.length && !war.settleAt) war.settleAt = this.time + 8;
+      const activeAtk = this.warbands.some(w => w.clan === war.attacker && w.state !== 'disbanded' && w.state !== 'returning' && w.state !== 'retreating');
+      if (!activeAtk) {
+        const wb = this.launchWarWarband(war);
+        if (!wb) {
+          war.stallT = (war.stallT || 0) + dt;
+          if (war.stallT > 14) { war.progress = clamp(war.progress - 10, 5, 100); this.settleWar(war, war.captures.length ? null : 'white'); continue; }
+        } else { war.stallT = 0; }
+      } else {
+        war.stallT = 0;
+        const atkWb = this.warbands.find(w => w.clan === war.attacker && w.state !== 'disbanded' && w.state !== 'returning' && w.state !== 'retreating');
+        const defWb = this.warbands.find(w => w.clan === war.defender && w.interceptWarId === war.id && w.state !== 'disbanded');
+        if (atkWb && defWb) {
+          const ta = defWb.targetAgentId ? this.agent(defWb.targetAgentId) : null;
+          if ((!ta || ta.dead) && atkWb.leaderId) {
+            defWb.targetAgentId = atkWb.leaderId; defWb.targetClan = war.attacker;
+            if (defWb.state === 'holding' || defWb.state === 'muster') defWb.state = 'march';
+          }
+        }
+      }
+      if (this.time - war.startedAt > 150) {
+        war.progress = clamp(war.progress - dt * 1.2, 5, 100);
+        if (this.time - war.startedAt > 185) { this.settleWar(war); continue; }
+      }
+      if (war.progress >= 100) { this.settleWar(war); continue; }
+    }
+    if (this.wars.some(w => w.status !== 'active' && this.time - (w.endedAt || 0) > 25)) {
+      this.wars = this.wars.filter(w => w.status === 'active' || this.time - (w.endedAt || 0) <= 25);
+    }
+    this.warCheckT -= dt;
+    if (this.warCheckT <= 0) { this.warCheckT = 4.5 + this.rand() * 2.5; this.autoDeclareWars(); }
+  }
+
+  autoDeclareWars() {
+    if (!this.holdings || !this.holdings.length) return;
+    if (this.time < 180) return;
+    let active = this.wars.filter(w => w.status === 'active').length;
+    if (active >= 2) return;
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && (c.pop || 0) >= 8 && this.holdings.some(h => h.ownerClan === c.id));
+    if (clans.length < 2) return;
+    const pairs = [];
+    for (const A of clans) {
+      if (this.wars.some(w => w.status === 'active' && (w.attacker === A.id || w.defender === A.id))) continue;
+      for (const D of clans) {
+        if (D.id === A.id) continue;
+        if (this.warActiveBetween(A.id, D.id)) continue;
+        const chk = this.canDeclareWar(A.id, D.id);
+        if (!chk.ok) continue;
+        const mem = this.warMemoryFor(A.id, D.id);
+        const score = chk.ambition * 0.5 + chk.border.pressure * 40 + Math.max(0, chk.strA - chk.strD) * 3 + (mem.grudges || 0) * 8 + this.rand() * 15;
+        pairs.push({ A: A.id, D: D.id, score, chk });
+      }
+    }
+    if (!pairs.length) return;
+    pairs.sort((a, b) => b.score - a.score);
+    const used = new Set();
+    for (const p of pairs) {
+      if (active >= 2) break;
+      if (used.has(p.A) || used.has(p.D)) continue;
+      const mem = this.warMemoryFor(p.A, p.D);
+      const borderP = this.warBorderInfo(p.A, p.D);
+      const chance = clamp(0.35 + p.chk.ambition / 220 + borderP.pressure * 0.35 + (mem.grudges || 0) * 0.08, 0.2, 0.9);
+      if (this.rand() > chance) continue;
+      const war = this.declareWar(p.A, p.D, p.chk);
+      if (war) { active++; used.add(p.A); used.add(p.D); }
+    }
+  }
+
+  warReport() {
+    const wars = (this.wars || []).filter(w => w.status === 'active').map(w => {
+      const remaining = w.targets.map(id => this.holdingById(id)).filter(h => h && h.ownerClan === w.defender && !h.contested);
+      const captured = w.captures.map(c => ({ id: c.holdingId, name: c.name, at: c.at }));
+      const wb = this.warbands.find(x => x.warId === w.id && x.clan === w.attacker && x.state !== 'disbanded');
+      const focusHold = remaining[0] || (captured.length ? this.holdingById(captured[captured.length - 1].id) : null);
+      let statusText;
+      if (wb && wb.state === 'siegeHold') statusText = `Besieging ${this.holdingById(wb.targetHoldingId)?.name || 'the walls'}`;
+      else if (wb && wb.state === 'march') statusText = `War host marching on ${this.holdingById(wb.targetHoldingId)?.name || remaining[0]?.name || 'the border'}`;
+      else if (wb && wb.state === 'battle') statusText = 'Battle in the field';
+      else if (wb && wb.state === 'muster') statusText = 'War host gathering';
+      else if (captured.length) statusText = 'Holding taken — terms being weighed';
+      else statusText = wb ? this.warbandStateLabel(wb, null) : 'War host mustering';
+      return {
+        id: w.id, status: 'active', attacker: w.attacker, defender: w.defender,
+        attackerName: w.attackerName, defenderName: w.defenderName,
+        attackerTint: this.clanMap[w.attacker]?.tint || '#a84338',
+        defenderTint: this.clanMap[w.defender]?.tint || '#5f7287',
+        progress: Math.round(clamp(w.progress, 0, 100)),
+        targets: w.targets.map(id => this.holdingById(id)).filter(Boolean).map(h => ({ id: h.id, name: h.name, x: h.x, z: h.z, owner: h.ownerClan || null })),
+        captured, statusText,
+        focus: focusHold ? { id: focusHold.id, name: focusHold.name, x: focusHold.x, z: focusHold.z } : null,
+        remaining: remaining.map(h => h.name),
+        startedAt: w.startedAt, warbandId: wb ? wb.id : null,
+      };
+    });
+    const memories = Object.entries(this.warMemory || {})
+      .filter(([, m]) => m && (m.wars > 0 || m.truceUntil > this.time))
+      .map(([key, m]) => {
+        const [a, b] = key.split('|');
+        return {
+          key, a: this.clanMap[a]?.name || a, b: this.clanMap[b]?.name || b,
+          truceLeft: Math.max(0, Math.ceil((m.truceUntil || 0) - this.time)),
+          wars: m.wars || 0, grudges: Math.round((m.grudges || 0) * 10) / 10,
+          lastOutcome: m.lastOutcome || null, inTruce: (m.truceUntil || 0) > this.time,
+        };
+      })
+      .sort((x, y) => y.truceLeft - x.truceLeft);
+    return { wars, memories };
+  }
+
   warbandCombatScore(a) {
     return (a.weapon ? WEAPONS[a.weapon].bonus * 10 : 2) + (a.armor || 0) * 8 + a.genome.muscle * 10 + (a.dominance || 0) * 0.12 + (a.age >= 16 && a.age <= 42 ? 4 : 0);
   }
@@ -5812,7 +6248,8 @@ export class AshenSim {
       a.action = 'idle'; a.thinkTimer = 5; a.moving = false;
     }
     const target = opts.targetStructureId ? this.structures.find(s => s.id === opts.targetStructureId && s.built) : null;
-    const targetClan = target ? target.clan : (opts.targetClan || null);
+    const holdTarget = opts.targetHoldingId ? this.holdingById(opts.targetHoldingId) : null;
+    const targetClan = target ? target.clan : (holdTarget && holdTarget.ownerClan ? holdTarget.ownerClan : (opts.targetClan || null));
     let startX, startZ;
     if (typeof opts.startX === 'number' && typeof opts.startZ === 'number') {
       const sp = this.clampWorld(opts.startX, opts.startZ);
@@ -5822,8 +6259,8 @@ export class AshenSim {
       const sp = this.clampWorld(c[0] + Math.cos(a) * rad, c[1] + Math.sin(a) * rad);
       startX = sp.x; startZ = sp.z;
     }
-    const lookX = target ? target.x : (opts.steerX != null ? opts.steerX : startX + 1);
-    const lookZ = target ? target.z : (opts.steerZ != null ? opts.steerZ : startZ + 1);
+    const lookX = target ? target.x : holdTarget ? holdTarget.x : (opts.steerX != null ? opts.steerX : startX + 1);
+    const lookZ = target ? target.z : holdTarget ? holdTarget.z : (opts.steerZ != null ? opts.steerZ : startZ + 1);
     let facing = Math.atan2(lookX - startX, lookZ - startZ);
     if (!Number.isFinite(facing)) facing = 0;
     const wb = {
@@ -5839,15 +6276,17 @@ export class AshenSim {
       protectStructureId: opts.protectStructureId || null, defendPostX: startX, defendPostZ: startZ,
       ram: null, siegeCamp: null, casualties: 0, created: this.time, quietT: 0,
       started: chosen.length, sacks: 0,
+      warId: opts.warId || null, targetHoldingId: holdTarget ? holdTarget.id : null, holdingSiege: null,
+      warRole: opts.warRole || null, interceptWarId: null,
     };
     for (const a of chosen) a.warbandId = wb.id;
     this.warbands.push(wb);
-    if (targetClan && targetClan !== clanId && this.clanMap[targetClan] && targetClan !== 'outlaw') this.setFeud(clanId, targetClan, true);
+    if (targetClan && targetClan !== clanId && this.clanMap[targetClan] && targetClan !== 'outlaw') this.setFeud(clanId, targetClan, true, { quiet: !!opts.warId });
     if (opts.defending) {
       if (!opts.silentLog) this.log('The Defenders Muster', `${leader.name} of the ${clan.name} calls the able-bodied to the walls. ${chosen.length} warriors form up in shield-line and bow against the approaching host.`, 'war', true);
-    } else {
+    } else if (!opts.silentLog) {
       const enemyName = targetClan && this.clanMap[targetClan] ? this.clanMap[targetClan].name : '';
-      const targetDesc = target ? `the ${enemyName} ${STRUCTURES[target.type]?.name || 'camp'}` : (opts.targetAgentId ? 'a rival host' : 'the open valley');
+      const targetDesc = target ? `the ${enemyName} ${STRUCTURES[target.type]?.name || 'camp'}` : holdTarget ? `the ${enemyName} holding of ${holdTarget.name}` : (opts.targetAgentId ? 'a rival host' : 'the open valley');
       this.log('A Warband Musters', `${leader.name} of the ${clan.name} raises the clan banner. ${chosen.length} armed followers gather in shield-line and bow, bound for ${targetDesc}.`, 'war', true);
     }
     this.warbandCooldown[clanId] = this.time + (opts.defending ? 35 + this.rand() * 15 : 85 + this.rand() * 25);
@@ -6168,16 +6607,22 @@ export class AshenSim {
       if (oldClanId && attackerClan) {
         const hold = this.nearestHoldingTo(st.x, st.z);
         if (hold && hold.ownerClan === oldClanId) {
-          hold.ownerClan = attackerId;
-          const newLord = attackerClan.leaderId ? this.agent(attackerClan.leaderId) : null;
-          if (newLord && newLord.clan === attackerId) {
-            hold.lordId = newLord.id;
-            hold.loyalty = this.initialHoldingLoyalty(newLord);
-            hold.ambition = this.initialHoldingAmbition(newLord);
+          const activeWar = this.warActiveBetween(attackerId, oldClanId);
+          if (activeWar) {
+            this.warTakeHolding(activeWar, hold, wb, true);
+            transferred = hold;
+          } else {
+            hold.ownerClan = attackerId;
+            const newLord = attackerClan.leaderId ? this.agent(attackerClan.leaderId) : null;
+            if (newLord && newLord.clan === attackerId) {
+              hold.lordId = newLord.id;
+              hold.loyalty = this.initialHoldingLoyalty(newLord);
+              hold.ambition = this.initialHoldingAmbition(newLord);
+            }
+            hold.charter = false; hold.fealty = 'sworn'; hold.crownDomain = false;
+            hold.lastRoyalAt = this.time; hold.refuseSince = 0; hold.rebelSince = 0;
+            transferred = hold;
           }
-          hold.charter = false; hold.fealty = 'sworn'; hold.crownDomain = false;
-          hold.lastRoyalAt = this.time; hold.refuseSince = 0; hold.rebelSince = 0;
-          transferred = hold;
         }
       }
       const king = this.kingId ? this.agent(this.kingId) : null;
@@ -6233,6 +6678,7 @@ export class AshenSim {
     for (const clan of this.clans) {
       if (clan.id === 'outlaw' || clan.hidden || clan.pop < 9) continue;
       if (this.warbands.some(w => w.clan === clan.id && w.state !== 'disbanded')) continue;
+      if (this.wars.some(w => w.status === 'active' && (w.attacker === clan.id || w.defender === clan.id))) continue;
       if (this.time < (this.warbandCooldown[clan.id] || 0)) continue;
       const leader = clan.leaderId ? this.agent(clan.leaderId) : null;
       if (!leader || leader.dead) continue;
@@ -6294,6 +6740,26 @@ export class AshenSim {
           target = wb.targetStructureId ? this.structures.find(s => s.id === wb.targetStructureId && s.built) : null;
         }
       }
+      // Wars for Land: holdings targeted by an active war
+      let holdTarget = wb.targetHoldingId ? this.holdingById(wb.targetHoldingId) : null;
+      const wbWar = wb.warId ? this.wars.find(w => w.id === wb.warId && w.status === 'active') : null;
+      if (wb.warId && !wbWar) {
+        wb.warId = null; wb.targetHoldingId = null; wb.holdingSiege = null;
+        if (wb.state === 'siegeHold') wb.state = wb.playerControlled ? 'holding' : 'returning';
+        holdTarget = null;
+      }
+      if (holdTarget && (holdTarget.ownerClan !== wb.targetClan || holdTarget.contested)) {
+        holdTarget = null;
+        wb.holdingSiege = null;
+        if (wbWar) {
+          const nextH = wbWar.targets.map(id => this.holdingById(id)).find(h => h && h.ownerClan === wbWar.defender && !h.contested);
+          if (nextH) { wb.targetHoldingId = nextH.id; holdTarget = nextH; if (wb.state === 'siegeHold' || wb.state === 'holding') wb.state = 'march'; }
+          else { wb.targetHoldingId = null; if (wb.state === 'siegeHold' || wb.state === 'holding') wb.state = 'returning'; }
+        } else {
+          wb.targetHoldingId = null;
+          if (wb.state === 'siegeHold') wb.state = wb.playerControlled ? 'holding' : 'returning';
+        }
+      }
       if (wb.state === 'returning' || wb.state === 'retreating') {
         const d = this.updateWarbandAnchor(wb, wb.homeX, wb.homeZ, 1.0, dt);
         this.updateWarbandFormation(wb, dt);
@@ -6305,6 +6771,7 @@ export class AshenSim {
       }
       if (wb.state === 'muster') {
         if (target) wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
+        else if (holdTarget) wb.facing = Math.atan2(holdTarget.x - wb.x, holdTarget.z - wb.z);
         else if (wb.steerX != null) wb.facing = Math.atan2(wb.steerX - wb.x, wb.steerZ - wb.z);
         this.updateWarbandFormation(wb, dt);
         this.updateWarbandCombat(wb, dt);
@@ -6316,6 +6783,7 @@ export class AshenSim {
         }
         if (this.time >= wb.musterUntil || gathered) {
           if (target && !wb.defending) wb.state = 'march';
+          else if (holdTarget && !wb.defending) wb.state = 'march';
           else if (wb.targetAgentId) wb.state = 'march';
           else if (wb.steerX != null) wb.state = 'steered';
           else wb.state = 'holding';
@@ -6355,6 +6823,12 @@ export class AshenSim {
           const approach = sr + 4.2;
           goal = this.clampWorld(target.x + (dx / len) * approach, target.z + (dz / len) * approach);
           wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
+        } else if (holdTarget) {
+          let dx = wb.x - holdTarget.x, dz = wb.z - holdTarget.z;
+          let len = Math.hypot(dx, dz);
+          if (len < 0.05) { dx = -Math.sin(wb.facing); dz = -Math.cos(wb.facing); len = 1; }
+          goal = this.clampWorld(holdTarget.x + (dx / len) * 2.9, holdTarget.z + (dz / len) * 2.9);
+          wb.facing = Math.atan2(holdTarget.x - wb.x, holdTarget.z - wb.z);
         } else if (wb.targetAgentId) {
           const ta = this.agent(wb.targetAgentId);
           if (ta && !ta.dead) { goal = { x: ta.x, z: ta.z }; wb.facing = Math.atan2(ta.x - wb.x, ta.z - wb.z); doneAt = 4.5; }
@@ -6365,11 +6839,49 @@ export class AshenSim {
         if (!goal) { wb.state = 'holding'; continue; }
         const d = this.updateWarbandAnchor(wb, goal.x, goal.z, 0.95, dt);
         if (target) wb.facing = Math.atan2(target.x - wb.x, target.z - wb.z);
+        else if (holdTarget) wb.facing = Math.atan2(holdTarget.x - wb.x, holdTarget.z - wb.z);
         this.updateWarbandFormation(wb, dt);
         this.updateWarbandCombat(wb, dt);
         if (target && d <= 0.85) this.beginSiege(wb, target);
-        else if (!target && wb.targetAgentId && d <= doneAt) wb.state = 'battle';
+        else if (!target && holdTarget && d <= 0.9) {
+          wb.state = 'siegeHold';
+          wb.holdingSiege = { holdingId: holdTarget.id, progress: 0 };
+          this.log('A Holding Is Besieged', `${wb.name} surrounds ${holdTarget.name} and plants the war banner before its walls. The garrison stands to arms while the attackers settle in for a siege.`, 'war', false);
+        } else if (!target && wb.targetAgentId && d <= doneAt) wb.state = 'battle';
         else if (!target && d <= 0.85) wb.state = 'holding';
+        continue;
+      }
+      if (wb.state === 'siegeHold') {
+        if (!holdTarget || !wbWar) { wb.state = wb.playerControlled ? 'holding' : 'returning'; wb.holdingSiege = null; continue; }
+        if (!wb.holdingSiege || wb.holdingSiege.holdingId !== holdTarget.id) wb.holdingSiege = { holdingId: holdTarget.id, progress: 0 };
+        wb.facing = Math.atan2(holdTarget.x - wb.x, holdTarget.z - wb.z);
+        this.updateWarbandFormation(wb, dt);
+        this.updateWarbandCombat(wb, dt);
+        const members = wb.members.map(id => this.agent(id)).filter(a => a && !a.dead);
+        const shields = members.filter(a => a.warbandRole === 'shield' || a.warbandRole === 'leader').length;
+        const garrison = clamp(holdTarget.garrison || 1, 1, 24);
+        const rate = (0.032 + shields * 0.0042) * clamp(1.25 - garrison * 0.028, 0.42, 1.25);
+        wb.holdingSiege.progress = Math.min(1, (wb.holdingSiege.progress || 0) + dt * rate);
+        wbWar.progress = clamp(wbWar.progress + dt * (0.55 + shields * 0.05), 0, 100);
+        wbWar.lastActionAt = this.time;
+        holdTarget.garrison = Math.max(0, (holdTarget.garrison || 1) - dt * 0.05);
+        if (wb.holdingSiege.progress >= 1) {
+          const taken = this.warTakeHolding(wbWar, holdTarget, wb, false);
+          wb.holdingSiege = null;
+          if (taken) {
+            const nextH = wbWar.status === 'active' ? wbWar.targets.map(id => this.holdingById(id)).find(h => h && h.ownerClan === wbWar.defender && !h.contested) : null;
+            if (wbWar.status === 'active' && nextH) {
+              wb.targetHoldingId = nextH.id; wb.state = 'march';
+            } else {
+              wb.targetHoldingId = null;
+              if (wb.playerControlled) wb.state = 'holding';
+              else if (wbWar.status === 'active' && wbWar.captures.length) { wb.state = 'holding'; wb.quietT = 0; wbWar.settleAt = wbWar.settleAt || this.time + 6; }
+              else wb.state = 'returning';
+            }
+          } else {
+            wb.state = wb.playerControlled ? 'holding' : 'returning';
+          }
+        }
         continue;
       }
       if (wb.state === 'battle') {
@@ -6422,11 +6934,13 @@ export class AshenSim {
   }
 
   warbandStateLabel(wb, target) {
-    const targetName = target ? `${this.clanMap[target.clan]?.name || ''} ${STRUCTURES[target.type]?.name || 'camp'}`.trim() : (wb.targetAgentId ? 'enemy host' : '');
+    const holdObj = wb.targetHoldingId ? this.holdingById(wb.targetHoldingId) : null;
+    const targetName = target ? `${this.clanMap[target.clan]?.name || ''} ${STRUCTURES[target.type]?.name || 'camp'}`.trim() : (holdObj ? holdObj.name : (wb.targetAgentId ? 'enemy host' : ''));
     switch (wb.state) {
-      case 'muster': return 'Gathering';
+      case 'muster': return wb.warId ? 'War host gathering' : 'Gathering';
       case 'march': return targetName ? `Marching on ${targetName}` : 'Marching';
       case 'siege': return `Sieging ${targetName || 'camp'}${wb.ram ? (wb.ram.built ? ' · ram at the gate' : ' · raising ram') : ''}`;
+      case 'siegeHold': return `Besieging ${targetName || 'holding'}${wb.holdingSiege ? ' · ' + Math.round(clamp01(wb.holdingSiege.progress) * 100) + '%' : ''}`;
       case 'battle': return 'Fighting';
       case 'steered': return 'Marching under command';
       case 'holding': return wb.defending ? 'Holding the walls' : 'Holding';
@@ -6446,6 +6960,8 @@ export class AshenSim {
         const members = wb.members.map(id => this.agent(id)).filter(a => a && !a.dead);
         const leaderA = wb.leaderId ? this.agent(wb.leaderId) : null;
         const target = wb.targetStructureId ? this.structures.find(s => s.id === wb.targetStructureId && s.built) : null;
+        const holdTarget = wb.targetHoldingId ? this.holdingById(wb.targetHoldingId) : null;
+        const warObj = wb.warId ? this.wars.find(w => w.id === wb.warId && w.status === 'active') : null;
         wbInfo = {
           id: wb.id, clan: c.id, leaderName: leaderA ? leaderA.name : '—',
           members: members.length,
@@ -6453,13 +6969,16 @@ export class AshenSim {
           archers: members.filter(a => a.warbandRole === 'archer').length,
           state: wb.state, stateLabel: this.warbandStateLabel(wb, target),
           targetStructureId: wb.targetStructureId || null,
-          targetName: target ? `${this.clanMap[target.clan]?.name || ''} ${STRUCTURES[target.type]?.name || ''}`.trim() : (wb.targetAgentId ? 'enemy host' : null),
+          targetName: target ? `${this.clanMap[target.clan]?.name || ''} ${STRUCTURES[target.type]?.name || ''}`.trim() : (holdTarget ? `${this.clanMap[holdTarget.ownerClan]?.name || ''} holding of ${holdTarget.name}`.trim() : (wb.targetAgentId ? 'enemy host' : null)),
           targetClan: wb.targetClan || null,
           targetClanName: wb.targetClan && this.clanMap[wb.targetClan] ? this.clanMap[wb.targetClan].name : '',
           playerControlled: !!wb.playerControlled, defending: !!wb.defending,
           ramProgress: wb.ram ? wb.ram.progress : 0,
           ramBuilt: !!(wb.ram && wb.ram.built), ramAttacking: !!(wb.ram && wb.ram.attacking),
           casualties: wb.casualties || 0,
+          warId: wb.warId || null,
+          warName: warObj ? `${warObj.attackerName} vs ${warObj.defenderName}` : null,
+          holdingSiegeProgress: wb.holdingSiege ? wb.holdingSiege.progress : 0,
           x: wb.x, z: wb.z,
         };
       }
@@ -7591,6 +8110,10 @@ export class AshenSim {
     this.stock = { ...century.stock };
     this.royalBuildQueue = [];
     this.royalTrainQueue = [];
+    this.wars = [];
+    this.warSeq = 0;
+    this.warMemory = {};
+    this.warCheckT = 5 + this.rand() * 3;
     this.computeRoyalCaps();
     for (const type of century.prebuild || []) {
       for (const cl of this.clans) {

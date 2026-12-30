@@ -115,7 +115,7 @@ function start() {
     placeMeta: $('placeMeta'), placeLocate: $('placeLocate'), hint: $('hint'), toast: $('toast'), godBar: $('godBar'),
     crownBlock: $('crownBlock'), treeBack: $('treeBack'), treeCrumb: $('treeCrumb'), treeZoomOut: $('treeZoomOut'), treeZoomIn: $('treeZoomIn'),
     treeFit: $('treeFit'), familyCanvas: $('familyCanvas'), traitInheritance: $('traitInheritance'),
-    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), faithPanel: $('faithPanel'), economyPanel: $('economyPanel'),
+    tradeLedger: $('tradeLedger'), holdingsPanel: $('holdingsPanel'), warsPanel: $('warsPanel'), warbandsPanel: $('warbandsPanel'), lawsPanel: $('lawsPanel'), faithPanel: $('faithPanel'), economyPanel: $('economyPanel'),
     campaignModal: $('campaignModal'),
     rtsDock: $('rtsDock'), rtsUnits: $('rtsUnits'), rtsCard: $('rtsCard'), rtsGroups: $('rtsGroups'), rtsClose: $('rtsClose'),
     boxSelectBtn: $('boxSelectBtn'),
@@ -1474,6 +1474,7 @@ function start() {
     updateTradeLedger(sim.tradeReport());
     updateHoldingsPanel();
     updateEconomyPanel();
+    updateWarsPanel();
     updateWarbandsPanel();
     updateLawsPanel();
     updateFaithPanel();
@@ -2320,6 +2321,64 @@ function start() {
   }
 
   // ---------------------------------------------------------------------------
+  // Wars for Land: compact war banners and remembered truces
+  // ---------------------------------------------------------------------------
+  let warsSig = null;
+
+  function renderWarsPanel(rep) {
+    const cards = rep.wars.map(w => {
+      const targets = w.targets.map(t => esc(t.name)).join(', ');
+      const taken = w.captured.length ? ` · Taken: ${w.captured.map(c => esc(c.name)).join(', ')}` : '';
+      return `<div class="war-card" data-war="${w.id}">
+        <div class="war-banner">
+          <i class="clan-swatch" style="--tint:${w.attackerTint}"></i>
+          <strong>${esc(w.attackerName)}</strong>
+          <span class="war-swords" aria-hidden="true">⚔</span>
+          <strong class="war-def">${esc(w.defenderName)}</strong>
+          <i class="clan-swatch" style="--tint:${w.defenderTint}"></i>
+          <em class="war-pct">${w.progress}%</em>
+        </div>
+        <div class="war-bar" role="progressbar" aria-label="War progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${w.progress}"><b style="width:${w.progress}%"></b></div>
+        <div class="war-sub"><span class="war-state">${esc(w.statusText)}</span> · Claim: ${targets || '—'}${taken}</div>
+        ${w.focus ? `<button type="button" class="war-locate" data-war-focus="${esc(w.focus.id)}" data-war-x="${w.focus.x}" data-war-z="${w.focus.z}">Show ${esc(w.focus.name)}</button>` : ''}
+      </div>`;
+    }).join('');
+    const truces = rep.memories.length
+      ? rep.memories.slice(0, 3).map(m => `<div class="war-truce"><b>${esc(m.a)}</b> ⇄ <b>${esc(m.b)}</b> — ${m.inTruce ? `truce remembered · ${m.truceLeft}s` : 'truce ended'}${m.grudges >= 1 ? ' · old grudge' : ''}</div>`).join('')
+      : '';
+    el.warsPanel.innerHTML = `
+      <div class="wb-head"><span class="eyebrow">Wars for Land</span><span class="wb-count">${rep.wars.length ? `${rep.wars.length} war${rep.wars.length > 1 ? 's' : ''} raging` : 'No wars declared'}</span></div>
+      ${cards || '<div class="war-quiet">Rival chiefdoms watch their borders. When ambition, strength and neighbouring land align, a war for land will be declared.</div>'}
+      ${truces ? `<div class="war-truces">${truces}</div>` : ''}`;
+  }
+
+  function updateWarsPanel(force = false) {
+    if (!el.warsPanel) return;
+    const rep = sim.warReport();
+    const sig = JSON.stringify({
+      w: rep.wars.map(w => [w.id, w.progress, w.statusText, w.targets.map(t => `${t.id}:${t.owner}`), w.captured.map(c => c.id)]),
+      m: rep.memories.map(m => [m.key, m.truceLeft, m.grudges, m.inTruce, m.lastOutcome]),
+    });
+    if (!force && sig === warsSig) return;
+    warsSig = sig;
+    renderWarsPanel(rep);
+  }
+
+  function bindWarsPanel() {
+    if (!el.warsPanel) return;
+    el.warsPanel.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-war-focus]');
+      if (!btn) return;
+      const x = Number(btn.dataset.warX), z = Number(btn.dataset.warZ);
+      if (Number.isFinite(x) && Number.isFinite(z)) {
+        renderer.focusOn(x, z, Math.max(renderer.zoomGoal, 1.65));
+        if (isSmallScreen()) closePanels();
+      }
+    });
+    updateWarsPanel(true);
+  }
+
+  // ---------------------------------------------------------------------------
   // Moots, laws & justice panel
   // ---------------------------------------------------------------------------
   let lawsSig = null;
@@ -2646,6 +2705,7 @@ function start() {
   bindHoldingsPanel();
   bindEconomyPanel();
   bindWarbandsPanel();
+  bindWarsPanel();
   bindCampaignUI();
   initCampaignFlow();
   window.addEventListener('resize', () => {

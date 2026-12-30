@@ -291,6 +291,8 @@ export class AshenRenderer {
     this.resourceTimer = 0;
     this.slowTimer = 0;
     this.borderTimer = 0;
+    this.warViews = new Map();
+    this.warTimer = 0;
     this.tiltEl = null;
     this.tiltKey = -1;
     this.ghost = null;
@@ -1276,7 +1278,8 @@ export class AshenRenderer {
     for (const v of this.holderViews) {
       const h = v.h;
       const st = this.holdingStatus(h);
-      const sig = `${st.key}|${h.lordId || 0}|${h.ownerClan || ''}|${h.crownDomain ? 1 : 0}`;
+      const warTarget = (this.sim.wars || []).find(w => w.status === 'active' && w.defender === h.ownerClan && w.targets.includes(h.id));
+      const sig = `${st.key}|${h.lordId || 0}|${h.ownerClan || ''}|${h.crownDomain ? 1 : 0}|${h.contested ? 1 : 0}|${warTarget ? warTarget.id : 0}`;
       if (sig !== v.sig) {
         v.sig = sig;
         const col = c3(st.color);
@@ -1317,11 +1320,73 @@ export class AshenRenderer {
     }
   }
 
+  updateWarOverlay() {
+    const wars = (this.sim.wars || []).filter(w => w.status === 'active');
+    const seen = new Set();
+    for (const w of wars) {
+      seen.add(w.id);
+      let v = this.warViews.get(w.id);
+      if (!v) {
+        const root = new B.TransformNode('warBanner_' + w.id, this.scene);
+        const pole = B.MeshBuilder.CreateCylinder('warPole', { diameterTop: 0.13, diameterBottom: 0.18, height: 5.6, tessellation: 6 }, this.scene);
+        pole.material = this.mats.woodDark; pole.position.y = 2.8; pole.parent = root; pole.isPickable = false;
+        const flag = B.MeshBuilder.CreatePlane('warFlag', { width: 2.1, height: 1.2, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
+        flag.position.set(1.06, 4.85, 0); flag.rotation.y = 0.2; flag.parent = root; flag.isPickable = false;
+        const dt = new B.DynamicTexture('warLabel_' + w.id, { width: 320, height: 96 }, this.scene, true);
+        dt.hasAlpha = true;
+        const mat = new B.StandardMaterial('warLabelMat_' + w.id, this.scene);
+        mat.diffuseTexture = dt; mat.emissiveTexture = dt; mat.emissiveColor = B.Color3.White();
+        mat.useAlphaFromDiffuseTexture = true; mat.backFaceCulling = false;
+        const plane = B.MeshBuilder.CreatePlane('warLabel', { width: 6.6, height: 1.95, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
+        plane.position.set(0, 6.8, 0); plane.billboardMode = B.Mesh.BILLBOARDMODE_ALL; plane.material = mat; plane.parent = root; plane.isPickable = false;
+        v = { root, flag, plane, dt, mat, sig: '' };
+        this.warViews.set(w.id, v);
+      }
+      const sim = this.sim;
+      let targetH = w.targets.map(id => sim.holdingById(id)).find(h => h && h.ownerClan === w.defender && !h.contested);
+      if (!targetH) targetH = w.targets.map(id => sim.holdingById(id)).find(Boolean);
+      if (!targetH) { v.root.setEnabled(false); continue; }
+      const gy = groundHeight(targetH.x, targetH.z);
+      v.root.position.set(targetH.x, gy + 0.05, targetH.z);
+      v.root.setEnabled(this.realmOverlay);
+      const cm = this.mats.clan[w.attacker] || this.mats.clan.outlaw;
+      if (v.flag.material !== cm.banner) v.flag.material = cm.banner;
+      const sig = `${w.attacker}|${w.defender}|${Math.round(w.progress)}|${w.targets.length}|${w.captures.length}`;
+      if (sig !== v.sig) {
+        v.sig = sig;
+        const ctx = v.dt.getContext();
+        const W = 320, H = 96;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = 'rgba(8,11,16,0.86)'; ctx.fillRect(2, 2, W - 4, H - 4);
+        ctx.strokeStyle = '#d9a441'; ctx.lineWidth = 3; ctx.strokeRect(2, 2, W - 4, H - 4);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '700 23px Georgia, serif'; ctx.fillStyle = '#f0d596';
+        const aName = sim.clanMap[w.attacker]?.name || w.attackerName;
+        const dName = sim.clanMap[w.defender]?.name || w.defenderName;
+        ctx.fillText(`\u2694 ${aName} vs ${dName}`, W / 2, 24);
+        const pct = clamp01(w.progress / 100);
+        ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(22, 47, W - 44, 16);
+        ctx.fillStyle = '#c9583f'; ctx.fillRect(22, 47, (W - 44) * pct, 16);
+        ctx.strokeStyle = 'rgba(240,213,150,0.55)'; ctx.lineWidth = 1.5; ctx.strokeRect(22, 47, W - 44, 16);
+        ctx.font = '600 17px Georgia, serif'; ctx.fillStyle = '#e6ddcc';
+        const tNames = w.targets.map(id => sim.holdingById(id)?.name).filter(Boolean).join(', ');
+        const txt = `${Math.round(w.progress)}% · ${tNames}${w.captures.length ? ` · ${w.captures.length} taken` : ''}`;
+        ctx.fillText(txt.slice(0, 40), W / 2, 82);
+        v.dt.update();
+      }
+    }
+    for (const [id, v] of this.warViews) {
+      if (!seen.has(id)) { v.root.dispose(false, false); v.dt.dispose(); this.warViews.delete(id); }
+    }
+  }
+
   holdingStatus(h) {
     const lord = h.lordId ? this.sim.agent(h.lordId) : null;
     if (!h.ownerClan && !h.crownDomain && !h.lordId && h.fealty === 'unclaimed') return { key: 'unclaimed', label: 'Unclaimed', color: 0x8ea08a };
     if (!h.ownerClan || h.crownDomain) return { key: 'crown', label: 'Crown demesne', color: 0xc9a25c };
     if (!lord || lord.dead) return { key: 'vacant', label: 'Vacant', color: 0x928a7c };
+    if (h.contested) return { key: 'contested', label: 'Contested', color: 0xff7a3c };
+    if ((this.sim.wars || []).some(w => w.status === 'active' && w.defender === h.ownerClan && w.targets.includes(h.id))) return { key: 'besieged', label: 'Besieged', color: 0xffb454 };
     if (h.fealty === 'rebellious') return { key: 'rebel', label: 'In revolt', color: 0xd45848 };
     if (h.fealty === 'refusing') return { key: 'refusing', label: 'Refuses dues', color: 0xd99a3e };
     if (h.fealty === 'independent') return { key: 'independent', label: 'Independent', color: 0x9a7ad0 };
@@ -1667,11 +1732,13 @@ export class AshenRenderer {
         this.addCyl(root, this.mats.woodDark, 0.09, 0.12, 3.4, 0, 1.7, 0, 5);
         const flag = B.MeshBuilder.CreatePlane('wbFlag', { width: 1.4, height: 0.85, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
         flag.position.set(0.72, 2.9, 0); flag.material = cm.banner; flag.parent = root; flag.isPickable = false;
-        view = { root };
+        view = { root, flag };
         this.warbandViews.set(wb.id, view);
       }
       const gy = groundHeight(wb.x, wb.z);
       view.root.position.set(wb.x, gy, wb.z);
+      // War hosts carry a larger war banner
+      if (view.flag) view.flag.scaling.set(wb.warId ? 1.55 : 1, wb.warId ? 1.35 : 1, 1);
     }
     for (const [id, view] of this.warbandViews) if (!seen.has(id)) { view.root.dispose(false, false); this.warbandViews.delete(id); }
   }
@@ -1976,6 +2043,7 @@ export class AshenRenderer {
       v.root.setEnabled(this.realmOverlay);
       if (v.border) v.border.visibility = this.realmOverlay ? 0.85 : 0;
     }
+    for (const v of this.warViews.values()) v.root.setEnabled(this.realmOverlay);
   }
   setFollow(id) { this.followId = id; }
   focusOn(x, z, zoom = null) {
@@ -2238,6 +2306,8 @@ export class AshenRenderer {
     if (this.slowTimer <= 0) { this.slowTimer = 1.2; this.syncWarbands(); this.syncCaravans(); }
     this.borderTimer -= dt;
     if (this.borderTimer <= 0) { this.borderTimer = 3; this.updateHoldingOverlay(); }
+    this.warTimer -= dt;
+    if (this.warTimer <= 0) { this.warTimer = 0.4; this.updateWarOverlay(); }
     this.syncEnvironment(dt);
     this.syncTiltShift();
   }
