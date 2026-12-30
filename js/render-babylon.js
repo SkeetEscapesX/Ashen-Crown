@@ -27,10 +27,10 @@ function lerp3(out, a, b, t) { out.r = a.r + (b.r - a.r) * t; out.g = a.g + (b.g
 function rng32(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
 
 const SEASON_PALETTES = [
-  { day: 0x6b869c, dusk: 0x2e4259, night: 0x08111e, sunDay: 0xffe3b8, sunDusk: 0xff9a5e, hemi: 0x7f9ab8, ground: 0x0d0f0c, fog: 0x3f556b, water: 0x1c3d4a, trees: [0x0f2318, 0x193124, 0x264430] },
-  { day: 0x6f8da2, dusk: 0x32465e, night: 0x091320, sunDay: 0xffe8c2, sunDusk: 0xff8d55, hemi: 0x809bb8, ground: 0x0e100d, fog: 0x405a70, water: 0x1e424f, trees: [0x10271b, 0x1b3626, 0x2a4934] },
+  { day: 0x6b869c, dusk: 0x2e4259, night: 0x08111e, sunDay: 0xffe3b8, sunDusk: 0xff9a5e, hemi: 0x7f9ab8, ground: 0x0d0f0c, fog: 0x3f556b, water: 0x1c3d4a, trees: [0x173120, 0x23442d, 0x315c3d] },
+  { day: 0x6f8da2, dusk: 0x32465e, night: 0x091320, sunDay: 0xffe8c2, sunDusk: 0xff8d55, hemi: 0x809bb8, ground: 0x0e100d, fog: 0x405a70, water: 0x1e424f, trees: [0x193623, 0x264a32, 0x355f42] },
   { day: 0x74909a, dusk: 0x3a4a58, night: 0x08121c, sunDay: 0xf2c48f, sunDusk: 0xd2754a, hemi: 0x8a9aa8, ground: 0x0f110c, fog: 0x4b5a62, water: 0x254544, trees: [0x3a3320, 0x5c4624, 0x6f5427] },
-  { day: 0x7c96ac, dusk: 0x2c425c, night: 0x07101c, sunDay: 0xd9e6ff, sunDusk: 0xf0b28f, hemi: 0x8ea8c4, ground: 0x0a0e14, fog: 0x48607a, water: 0x214552, trees: [0x12282a, 0x1c3b3b, 0x264945] },
+  { day: 0x7c96ac, dusk: 0x2c425c, night: 0x07101c, sunDay: 0xd9e6ff, sunDusk: 0xf0b28f, hemi: 0x8ea8c4, ground: 0x0a0e14, fog: 0x48607a, water: 0x214552, trees: [0x1b3236, 0x264548, 0x305350] },
 ];
 
 // ---------------------------------------------------------------------------
@@ -306,9 +306,9 @@ export class AshenRenderer {
     this.buildTerrain();
     this.buildWater();
     this.buildPuddles();
+    this.buildLonghouses();
     this.buildResources();
     this.buildRunestones();
-    this.buildLonghouses();
     this.initAtmosphere();
     this.initWeather();
     this.initDOMOverlays();
@@ -518,9 +518,9 @@ export class AshenRenderer {
       };
     }
     M.treeTrunk = this.pbr('treeTrunk', 0x2d2119, 0.95, 0, { tex: { normal: this.woodTex.normal }, bumpLevel: 1.2 });
-    M.treeDark = this.pbr('pineDark', 0x142519, 0.95, 0);
-    M.treeMid = this.pbr('pineMid', 0x1c3324, 0.95, 0);
-    M.treeLight = this.pbr('pineLight', 0x29452f, 0.95, 0);
+    M.treeDark = this.pbr('pineDark', 0x1b3a29, 0.95, 0);
+    M.treeMid = this.pbr('pineMid', 0x264c35, 0.95, 0);
+    M.treeLight = this.pbr('pineLight', 0x376246, 0.95, 0);
     M.autumn = this.pbr('autumnLeaf', 0xa97432, 0.94, 0);
     M.snow = this.pbr('snow', 0xe4edf4, 0.86, 0);
     M.ox = this.pbr('ox', 0x6f4a31, 0.95, 0);
@@ -579,7 +579,10 @@ export class AshenRenderer {
       csm.bias = 0.0025;
       csm.normalBias = 0.025;
       csm.shadowMaxZ = 150;
-      csm.autoCalcShadowZBounds = true;
+      csm.shadowMinZ = 4;
+      csm.autoCalcShadowZBounds = false;
+      csm.cascadeBorder = 0.12;
+      csm.penumbraPercent = 0.6;
       csm.depthScale = 60;
       this.csm = csm;
     } else {
@@ -741,8 +744,10 @@ export class AshenRenderer {
       if (heightAt(x, z) < WATER_Y + 0.05) continue;
       const w = 2.4 + rnd() * 5.2, d = 1.8 + rnd() * 3.8;
       const p = B.MeshBuilder.CreateGround('puddle' + i, { width: w, height: d, subdivisions: 1 }, this.scene);
-      p.position.set(x, groundHeight(x, z) + 0.045, z);
-      p.rotation.y = rnd() * Math.PI;
+      const hx = groundHeight(x + 0.6, z) - groundHeight(x - 0.6, z);
+      const hz = groundHeight(x, z + 0.6) - groundHeight(x, z - 0.6);
+      p.position.set(x, groundHeight(x, z) + 0.1, z);
+      p.rotation.set(Math.atan2(hz, 1.2), 0, -Math.atan2(hx, 1.2));
       p.material = mats[0];
       p.receiveShadows = true;
       p.isPickable = false;
@@ -824,45 +829,70 @@ export class AshenRenderer {
 
   buildLonghouses() {
     const defs = CLAN_DEFS.filter(c => !c.hidden);
+    this.villageCenters = [];
+    this.palisadeBodies = [];
+    this.palisadeTips = [];
     for (const c of defs) {
       const [cx, cz] = c.center;
-      this.buildLonghouse(c.id, cx + 4.5, cz - 3.2, 15, 5.2, 7.6, 0.5);
-      this.buildClanPalisade(c.id, cx, cz);
+      this.villageCenters.push({ x: cx, z: cz, r: 23.5 });
+      const len = Math.hypot(cx, cz) || 1;
+      const ux = cx / len, uz = cz / len;
+      // Hall sits on the outer edge of the village green, its door and hearth facing the central plaza
+      this.buildLonghouse(c.id, cx + ux * 10.2, cz + uz * 10.2, 15, 5.2, 7.6, Math.atan2(-ux, -uz));
+      this.buildClanPalisade(c.id, cx, cz, ux, uz);
     }
+    this.flushPalisade();
   }
 
-  buildClanPalisade(clanId, cx, cz) {
+  buildClanPalisade(clanId, cx, cz, ux, uz) {
     const root = new B.TransformNode('palisade_' + clanId, this.scene);
     root.position.set(cx, 0, cz);
-    const radius = 15.2;
-    const gapA = Math.atan2(cz, cx) || 0.6;
-    const segs = 34;
+    const radius = 20.5;
+    const gapA = Math.atan2(uz, ux);
+    const segs = 236;
+    const q = new B.Quaternion(0, 0, 0, 1);
+    const yAxis = new B.Vector3(0, 1, 0);
+    const sc = new B.Vector3(), pos = new B.Vector3(), m = new B.Matrix();
     for (let i = 0; i < segs; i++) {
       const a = (i / segs) * Math.PI * 2;
-      let d = Math.abs(Math.atan2(Math.sin(a - gapA), Math.cos(a - gapA)));
-      if (d < 0.27) continue;
-      const x = Math.cos(a) * radius, z = Math.sin(a) * radius;
-      const gy = groundHeight(cx + x, cz + z) - 0.15;
-      const h = 2.3 + ((i * 7) % 5) * 0.28;
-      const tilt = ((i % 3) - 1) * 0.05;
-      this.addCyl(root, this.mats.woodDark, 0.14, 0.3, h, x, gy + h / 2, z, 5, a, tilt * 0.6, tilt);
-      this.addCyl(root, this.mats.wood, 0.01, 0.3, 0.55, x + Math.sin(tilt) * 0.1, gy + h + 0.24, z, 5, a);
+      const d = Math.abs(Math.atan2(Math.sin(a - gapA), Math.cos(a - gapA)));
+      if (d < 0.14) continue;
+      const rr = radius + Math.sin(i * 3.7) * 0.24;
+      const wx = cx + Math.cos(a) * rr, wz = cz + Math.sin(a) * rr;
+      const gy = groundHeight(wx, wz) - 0.3;
+      const h = 2.2 + ((i * 7) % 6) * 0.26 + Math.sin(i * 1.7) * 0.12;
+      B.Quaternion.RotationAxisToRef(yAxis, a + (i % 2) * 0.5, q);
+      B.Matrix.ComposeToRef(sc.set(1, h, 1), q, pos.set(wx, gy + h * 0.5, wz), m);
+      m.copyToArray(this.palisadeBodies, this.palisadeBodies.length);
+      B.Matrix.ComposeToRef(sc.set(1, 1, 1), q, pos.set(wx, gy + h + 0.25, wz), m);
+      m.copyToArray(this.palisadeTips, this.palisadeTips.length);
     }
     // Gate posts and torches flanking the entrance
     for (const side of [-1, 1]) {
-      const ga = gapA + side * 0.3;
+      const ga = gapA + side * 0.17;
       const gx = Math.cos(ga) * radius, gz = Math.sin(ga) * radius;
       const gyd = groundHeight(cx + gx, cz + gz);
-      this.addCyl(root, this.mats.woodDark, 0.24, 0.34, 4.4, gx, gyd + 2.1, gz, 6, ga);
-      const tx = gx + Math.cos(ga) * 0.5, tz = gz + Math.sin(ga) * 0.5;
+      this.addCyl(root, this.mats.woodDark, 0.26, 0.36, 4.4, gx, gyd + 2.1, gz, 6, ga);
+      const tx = gx - Math.cos(ga) * 0.55, tz = gz - Math.sin(ga) * 0.55;
       const tgy = groundHeight(cx + tx, cz + tz);
-      const torch = this.addCyl(root, this.mats.woodDark, 0.07, 0.1, 2.7, tx, tgy + 1.35, tz, 5);
+      this.addCyl(root, this.mats.woodDark, 0.07, 0.1, 2.7, tx, tgy + 1.35, tz, 5);
       const fl = this.addCyl(root, this.mats.fire, 0.03, 0.42, 0.75, tx, tgy + 2.85, tz, 5);
       this.addCyl(root, this.mats.fireHot, 0.02, 0.24, 0.46, tx, tgy + 2.74, tz, 5);
-      const wf = (i => i)(side === -1 ? 1 : 2);
+      const wf = (side === -1 ? 1 : 2);
       this.fires.push({ x: cx + tx, y: tgy + 2.5, z: cz + tz, scale: 0.65, kind: 'torch', flame: fl, viewId: 9100 + wf + (clanId === 'red' ? 10 : clanId === 'ash' ? 20 : 30) });
-      void torch;
     }
+  }
+
+  flushPalisade() {
+    const mk = (name, builder, mat, arr) => {
+      if (!arr.length) return;
+      const base = builder();
+      base.material = mat; base.isPickable = false; base.receiveShadows = true; base.alwaysSelectAsActiveMesh = true;
+      base.thinInstanceSetBuffer('matrix', new Float32Array(arr), 16, false);
+      if (this.csm) this.csm.addShadowCaster(base); else if (this.fallbackShadow) this.fallbackShadow.addShadowCaster(base);
+    };
+    mk('palisadeStakes', () => B.MeshBuilder.CreateCylinder('stakeBody', { diameterTop: 0.2, diameterBottom: 0.38, height: 1, tessellation: 6 }, this.scene), this.mats.woodDark, this.palisadeBodies);
+    mk('palisadeTips', () => B.MeshBuilder.CreateCylinder('stakeTip', { diameterTop: 0.01, diameterBottom: 0.23, height: 0.55, tessellation: 6 }, this.scene), this.mats.wood, this.palisadeTips);
   }
 
   buildLonghouse(clanId, x, z, width, height, depth, ry) {
@@ -963,20 +993,20 @@ export class AshenRenderer {
       const dr = rng32(0x51ed9021);
       const centers = CLAN_DEFS.filter(c => !c.hidden).map(c => c.center);
       for (let i = 0; i < 560; i++) {
-        const a = dr() * Math.PI * 2, rad = 21 + dr() * (WORLD_LIMIT * 0.99 - 21);
+        const a = dr() * Math.PI * 2, rad = 24 + dr() * (WORLD_LIMIT * 0.99 - 24);
         const dx = Math.cos(a) * rad, dz = Math.sin(a) * rad;
         const dh = heightAt(dx, dz);
         if (dh < 0.34 || dh < WATER_Y + 0.08) continue;
         if (Math.abs(dx - riverX(dz)) < 4.4) continue;
-        if (centers.some(c => Math.hypot(c[0] - dx, c[1] - dz) < 16.5)) continue;
+        if (centers.some(c => Math.hypot(c[0] - dx, c[1] - dz) < 23.5)) continue;
         this.decorTrees.push({ x: dx, y: groundHeight(dx, dz), z: dz, scale: 1.02 + dr() * 1.05 });
       }
     }
     const treeCap = Math.max(1, groups.tree.length + this.decorTrees.length);
     const trunk = makeInstanced('treeTrunk', () => B.MeshBuilder.CreateCylinder('trunk', { diameterTop: 0.2, diameterBottom: 0.42, height: 2.4, tessellation: 6 }, this.scene), this.mats.treeTrunk, treeCap);
-    const layer1 = makeInstanced('pine1', () => B.MeshBuilder.CreateCylinder('pine1', { diameterTop: 0.05, diameterBottom: 2.7, height: 3.3, tessellation: 8 }, this.scene), this.mats.treeDark, treeCap);
-    const layer2 = makeInstanced('pine2', () => B.MeshBuilder.CreateCylinder('pine2', { diameterTop: 0.04, diameterBottom: 2.0, height: 2.9, tessellation: 8 }, this.scene), this.mats.treeMid, treeCap);
-    const layer3 = makeInstanced('pine3', () => B.MeshBuilder.CreateCylinder('pine3', { diameterTop: 0.01, diameterBottom: 1.25, height: 2.6, tessellation: 7 }, this.scene), this.mats.treeLight, treeCap);
+    const layer1 = makeInstanced('pine1', () => B.MeshBuilder.CreateCylinder('pine1', { diameterTop: 0.06, diameterBottom: 3.4, height: 3.0, tessellation: 9 }, this.scene), this.mats.treeDark, treeCap);
+    const layer2 = makeInstanced('pine2', () => B.MeshBuilder.CreateCylinder('pine2', { diameterTop: 0.05, diameterBottom: 2.7, height: 2.8, tessellation: 9 }, this.scene), this.mats.treeMid, treeCap);
+    const layer3 = makeInstanced('pine3', () => B.MeshBuilder.CreateCylinder('pine3', { diameterTop: 0.02, diameterBottom: 1.9, height: 2.5, tessellation: 8 }, this.scene), this.mats.treeLight, treeCap);
     this.treeInstances = { trunk, layers: [layer1, layer2, layer3], matrices: { trunk: new Float32Array(treeCap * 16), layers: [new Float32Array(treeCap * 16), new Float32Array(treeCap * 16), new Float32Array(treeCap * 16)] } };
     // Enable base meshes with thin instance buffers
     trunk.setEnabled(true);
@@ -989,38 +1019,52 @@ export class AshenRenderer {
     const grainBase = makeInstanced('grainBase', () => B.MeshBuilder.CreateCylinder('grainPatch', { diameterTop: 0.95, diameterBottom: 1.35, height: 0.55, tessellation: 6 }, this.scene), this.mats.grain, Math.max(1, groups.grain.length));
     this.resBases = { stone: stoneBase, iron: ironBase, clay: clayBase, berry: berryBase, grain: grainBase };
     for (const [k, base] of Object.entries(this.resBases)) { base.setEnabled(true); base.thinInstanceCount = groups[k].length; }
-    this.updateResourceInstances();
+    this.updateResourceInstances(true);
   }
 
-  updateResourceInstances() {
+  updateResourceInstances(force = false) {
     const g = this.resGroups;
     if (!g || !this.treeInstances) return;
+    let sig = 0;
+    for (const n of g.tree) sig = (sig * 31 + (n.alive ? Math.round(clamp(n.amount / n.max, 0, 1) * 12) : 0)) | 0;
+    for (const k of ['stone', 'iron', 'clay', 'berry', 'grain']) {
+      const l = g[k]; if (!l) continue;
+      for (const n of l) sig = (sig * 31 + (n.alive ? Math.round(clamp(n.amount / n.max, 0, 1) * 12) : 0)) | 0;
+    }
+    if (!force && sig === this.resSig) return;
+    this.resSig = sig;
     const m = new B.Matrix();
     const q = new B.Quaternion(0, 0, 0, 1);
     const scale = new B.Vector3(), pos = new B.Vector3();
     const yAxis = new B.Vector3(0, 1, 0);
     const trees = g.tree, ti = this.treeInstances;
     const decor = this.decorTrees || [];
+    const villages = this.villageCenters || [];
     const totalTrees = trees.length + decor.length;
     for (let i = 0; i < totalTrees; i++) {
       let tx, ty, tz, s, hgt;
       if (i < trees.length) {
         const n = trees[i], alive = n.alive;
         const frac = alive ? clamp(n.amount / n.max, 0.35, 1) : 0.2;
-        s = (n.scale || 1) * (alive ? 1.3 + frac * 0.55 : 0.95);
-        hgt = alive ? 0.78 + frac * 0.45 : 0.35;
+        s = (n.scale || 1) * (alive ? 1.25 + frac * 0.55 : 0.95);
+        hgt = alive ? 0.8 + frac * 0.45 : 0.35;
         tx = n.x; ty = alive ? n.y : n.y - 1.2; tz = n.z;
+        // Keep the village green clear: hidden resource trees inside the palisade ring
+        for (let v = 0; v < villages.length; v++) {
+          const c = villages[v];
+          if (Math.hypot(c.x - tx, c.z - tz) < c.r) { s = 0.0001; hgt = 1; ty = -80; break; }
+        }
       } else {
         const d = decor[i - trees.length];
-        s = d.scale; hgt = 1.08; tx = d.x; ty = d.y; tz = d.z;
+        s = d.scale; hgt = 1.1; tx = d.x; ty = d.y; tz = d.z;
       }
       B.Matrix.ComposeToRef(scale.set(s, s * hgt, s), q, pos.set(tx, ty, tz), m);
       m.copyToArray(ti.matrices.trunk, i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.95, s * hgt * 1.0, s * 0.95), q, pos.set(tx, ty + 1.8 * s * hgt, tz), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.98, s * hgt * 1.0, s * 0.98), q, pos.set(tx, ty + 1.55 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[0], i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.8, s * hgt * 0.95, s * 0.8), q, pos.set(tx, ty + 3.0 * s * hgt, tz), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.84, s * hgt * 0.95, s * 0.84), q, pos.set(tx, ty + 2.85 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[1], i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.58, s * hgt * 0.9, s * 0.58), q, pos.set(tx, ty + 4.1 * s * hgt, tz), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.66, s * hgt * 0.9, s * 0.66), q, pos.set(tx, ty + 3.9 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[2], i * 16);
     }
     ti.trunk.thinInstanceSetBuffer('matrix', ti.matrices.trunk, 16, false);
@@ -2006,8 +2050,8 @@ export class AshenRenderer {
     const sunDay = c3(pal.sunDay), sunDusk = c3(pal.sunDusk);
     const warm = clamp01(1 - Math.abs(day * 2 - 0.35));
     lerp3(this.sun.diffuse, sunDay, sunDusk, warm * 0.22);
-    this.sun.intensity = Math.max(0.04, day * 1.95 + 0.12 - ((env.rain || 0) + (env.snow || 0)) * 0.28) * (0.82 + (1 - (env.snowCover || 0)) * 0.18);
-    this.hemi.intensity = 0.24 + day * 0.22 + (env.snowCover > 0.2 ? 0.06 : 0) + (env.rain > 0.2 ? 0.05 : 0);
+    this.sun.intensity = Math.max(0.04, day * 2.3 + 0.12 - ((env.rain || 0) + (env.snow || 0)) * 0.3) * (0.82 + (1 - (env.snowCover || 0)) * 0.18);
+    this.hemi.intensity = 0.24 + day * 0.34 + (env.snowCover > 0.2 ? 0.06 : 0) + (env.rain > 0.2 ? 0.05 : 0);
     this.hemi.diffuse.copyFrom(c3(pal.hemi));
     if (this.hemi.groundColor) this.hemi.groundColor.copyFrom(c3(pal.ground));
     this.moon.intensity = 0.38 * night + (env.winter ? 0.04 : 0);
@@ -2046,11 +2090,11 @@ export class AshenRenderer {
     }
     this.mats.window.emissiveIntensity = 0.3 + night * 3.2 + ((env.rain || 0) + (env.snow || 0)) * 0.5;
     if (this.pipeline) {
-      this.pipeline.imageProcessing.exposure = 0.9 + day * 0.09 + (env.snowCover > 0.2 ? 0.04 : 0) + night * 0.03;
+      this.pipeline.imageProcessing.exposure = 0.92 + day * 0.12 + (env.snowCover > 0.2 ? 0.04 : 0) + night * 0.03;
       this.pipeline.bloomWeight = 0.42 + night * 0.22;
     }
     if (this.glow) this.glow.intensity = 0.7 + night * 0.45;
-    if (this.csm) this.csm.shadowMaxZ = clamp(110 / Math.max(0.55, this.zoom), 90, 180);
+    // (CSM bounds stay fixed — animating shadowMaxZ every frame caused cascade shimmer)
 
     // mist planes and weather emitters follow the diorama focus
     const tx = this.target.x, tz = this.target.z;
@@ -2187,7 +2231,7 @@ export class AshenRenderer {
     this.syncSelectionVisuals();
 
     this.resourceTimer -= dt;
-    if (this.resourceTimer <= 0) { this.resourceTimer = 0.45; this.updateResourceInstances(); }
+    if (this.resourceTimer <= 0) { this.resourceTimer = 1.6; this.updateResourceInstances(); }
     this.slowTimer -= dt;
     if (this.slowTimer <= 0) { this.slowTimer = 1.2; this.syncWarbands(); this.syncCaravans(); }
     this.borderTimer -= dt;
