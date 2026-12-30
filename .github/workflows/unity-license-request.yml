@@ -1,13 +1,16 @@
 name: Unity License Request (Personal)
 
-# One-time helper: asks Unity for a manual activation file (.alf).
+# Produces a manual activation file (.alf) for a free Unity Personal license.
 # Download the "Unity-Activation-File" artifact, upload the .alf at
-# https://license.unity3d.com/manual, download the .ulf, then add three secrets:
+# https://license.unity3d.com/manual, download the .ulf it gives you, then add secrets:
 #   UNITY_LICENSE  = full contents of the .ulf file
 #   UNITY_EMAIL    = your Unity account email
 #   UNITY_PASSWORD = your Unity account password
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/unity-license-request.yml'
 
 jobs:
   request:
@@ -16,15 +19,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Request activation file
-        id: activation
-        uses: game-ci/unity-request-activation-file@v2
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
         with:
-          unityVersion: 2022.3.40f1
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          swap-storage: false
+
+      - name: Generate activation file (.alf)
+        run: |
+          mkdir -p out
+          timeout 900 docker run --rm -v "$PWD/out:/out" -w /out \
+            unityci/editor:ubuntu-2022.3.40f1-base-3 \
+            bash -c "cd /out && unity-editor -batchmode -nographics -quit -createManualActivationFile -logFile /out/activation.log" || true
+          ls -la out
+          if ! ls out/*.alf >/dev/null 2>&1; then
+            echo "No .alf file was produced. Last lines of the Unity log:"
+            tail -n 80 out/activation.log 2>/dev/null || echo "(no log)"
+            exit 1
+          fi
 
       - name: Upload activation file
         uses: actions/upload-artifact@v4
         with:
           name: Unity-Activation-File
-          path: ${{ steps.activation.outputs.filePath }}
+          path: out/*.alf
           if-no-files-found: error
+
+      - name: Upload Unity log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unity-activation-log
+          path: out/activation.log
+          if-no-files-found: ignore

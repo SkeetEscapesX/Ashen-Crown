@@ -14,11 +14,12 @@ Preferences → Licenses → Add → *Get a free personal license* → copy the 
 * Mac: `/Library/Application Support/Unity/Unity_lic.ulf`
 * Linux: `~/.local/share/unity3d/Unity/Unity_lic.ulf`
 
-No computer at all? Try the manual activation flow instead: run the **Unity License Request
-(Personal)** workflow in the Actions tab, download the `Unity-Activation-File` artifact (unzip the
-.alf), upload it at <https://license.unity3d.com/manual>, then download the .ulf. (Unity's manual
-activation page is the same one GameCI's `.alf` workflow was built for; if Unity rejects the
-.alf for a newer account/licensing change, use Unity Hub.)
+No computer at all? Use the manual activation flow instead: run the **Unity License Request
+(Personal)** workflow in the Actions tab. It launches the GameCI Unity 2022.3.40f1 editor image and
+runs `unity-editor -batchmode -createManualActivationFile`, then uploads the resulting `.alf` as the
+`Unity-Activation-File` artifact. Download/unzip it, upload the `.alf` at
+<https://license.unity3d.com/manual>, download the `.ulf`, and use its contents as `UNITY_LICENSE`.
+(If Unity rejects the .alf for a newer account/licensing change, use Unity Hub.)
 
 ### 2. Add three repository secrets
 
