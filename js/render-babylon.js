@@ -1839,7 +1839,7 @@ export class AshenRenderer {
     const seasonIdx = clamp(Math.round(env.seasonIndex || 0), 0, 3);
     const pal = SEASON_PALETTES[seasonIdx];
     const sky = this._sky || (this._sky = new B.Color3());
-    if (day <= 0.02) sky.copy(c3(pal.night));
+    if (day <= 0.02) sky.copyFrom(c3(pal.night));
     else {
       const duskK = clamp01(day * 2.1 - 0.1), dayK = day;
       const nightC = c3(pal.night), duskC = c3(pal.dusk), dayC = c3(pal.day);
@@ -1854,7 +1854,7 @@ export class AshenRenderer {
     const fogC = c3(pal.fog).scale(0.42 + day * 0.42);
     if (env.rain > 0.1) fogC.scaleInPlace(1 - env.rain * 0.18);
     if (env.snowCover > 0.05) lerp3(fogC, fogC, c3(0xdfe9f2), Math.min(0.6, env.snowCover * 0.7));
-    this.scene.fogColor.copy(fogC);
+    this.scene.fogColor.copyFrom(fogC);
     this.scene.fogDensity = 0.008 + (env.rain || 0) * 0.008 + (env.snow || 0) * 0.006 + (env.snowCover > 0.3 ? 0.004 : 0) + night * 0.002 + (env.seasonIndex === 2 ? 0.003 : 0);
 
     // Sun arc & colour
@@ -1870,7 +1870,7 @@ export class AshenRenderer {
     lerp3(this.sun.diffuse, sunDay, sunDusk, warm * 0.22);
     this.sun.intensity = Math.max(0.05, day * 2.9 + 0.35 - ((env.rain || 0) + (env.snow || 0)) * 0.35) * (0.75 + (1 - (env.snowCover || 0)) * 0.25);
     this.hemi.intensity = 0.5 + day * 0.38 + (env.snowCover > 0.2 ? 0.1 : 0) + (env.rain > 0.2 ? 0.08 : 0);
-    this.hemi.diffuse.copy(c3(pal.hemi));
+    this.hemi.diffuse.copyFrom(c3(pal.hemi));
     this.moon.intensity = 0.72 * night + (env.winter ? 0.06 : 0);
     this.moon.direction = new B.Vector3(-0.35, -0.7, -0.45);
 
@@ -1924,8 +1924,8 @@ export class AshenRenderer {
       tex.vOffset = (tex.vOffset + dt * M.scroll * 0.35) % 1;
       M.plane.position.set(tx + Math.sin(this.clock * 0.04 + M.phase) * 0.5, gy + M.height, tz + Math.cos(this.clock * 0.04 + M.phase) * 0.5);
       M.mat.alpha = mistStrength * (0.8 + 0.2 * Math.sin(this.clock * 0.1 + M.phase));
-      M.mat.diffuseColor.copy(this.scene.fogColor).scaleInPlace(0.8);
-      M.mat.emissiveColor.copy(this.scene.fogColor).scaleInPlace(0.35);
+      M.mat.diffuseColor.copyFrom(this.scene.fogColor).scaleInPlace(0.8);
+      M.mat.emissiveColor.copyFrom(this.scene.fogColor).scaleInPlace(0.35);
       M.plane.visibility = M.mat.alpha > 0.01 ? 1 : 0;
     }
     if (this.rainSystem) {
