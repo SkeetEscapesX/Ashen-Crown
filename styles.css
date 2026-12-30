@@ -99,6 +99,14 @@ canvas#stage:active{cursor:grabbing}
 .dip-sub{display:flex;align-items:center;gap:7px;margin-top:5px;font-family:var(--mono);font-size:6.3px;letter-spacing:.02em;color:var(--bone-dim);white-space:nowrap;overflow:hidden}
 .dip-sub em{font-style:normal;margin-left:auto;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
 .dip-empty{padding:6px 0 1px;font-family:var(--mono);font-size:7px;color:var(--muted)}
+.dip-marriages{margin-top:6px;padding:5px 7px 6px;border-radius:7px;border:1px solid rgba(201,162,92,.3);background:rgba(201,162,92,.07)}
+.dip-marriages .eyebrow{display:block;margin-bottom:3px;font-size:6.5px;letter-spacing:.14em;color:var(--gold-bright)}
+.dip-marriage{display:flex;align-items:center;gap:5px;margin-top:3px;font-family:var(--mono);font-size:7px;color:var(--bone-dim);white-space:nowrap;overflow:hidden}
+.dip-marriage span{color:var(--bone);overflow:hidden;text-overflow:ellipsis}
+.dip-marriage span b{font-weight:600;color:var(--gold-bright)}
+.dip-marriage em{font-style:normal;margin-left:auto;color:var(--muted);font-size:6.3px}
+.dip-marriage .clan-swatch{width:6px;height:6px;flex:none}
+.dip-tie{color:#e7c886}
 .chron-item{padding:9px 14px 10px;border-bottom:1px solid rgba(255,255,255,.045);animation:chronIn .45s ease both}
 @keyframes chronIn{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
 .chron-meta{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:6.5px;letter-spacing:.1em;color:var(--muted);text-transform:uppercase}

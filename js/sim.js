@@ -678,6 +678,9 @@ export class AshenSim {
     this.festivals = [];
     this.festivalSeq = 0;
     this.missionarySeq = 0;
+    this.marriages = [];
+    this.marriageSeq = 0;
+    this.marriageCheckT = 4 + this.rand() * 4;
 
     this.clans = CLAN_DEFS.map(def => ({
       ...def, leaderId: null, chiefId: null, kingId: null, vassalOf: null, overlordId: null,
@@ -917,6 +920,7 @@ export class AshenSim {
       unitType: null, royalTroop: false, clanRole: null, herderOf: null,
       warbandId: null, warbandRole: null, shield: false,
       mootId: null, exiled: false, robberies: 0, festivalId: null, festivalRole: null, missionary: null,
+      spouseId: null, marriageId: null, marriedAt: 0, widowedAt: 0, courtCd: 0,
       guardHolding: null, guardPost: null,
       neuralImprints: { veteran: 0, zealot: 0 }, neuralTraits: [],
       lastVeteranImprint: -999, lastZealotImprint: -999, famineStruck: false, severeFamineT: 0,
@@ -1691,12 +1695,15 @@ export class AshenSim {
     const warMem = this.warMemoryFor(a.id, b.id);
     const rememberedTruce = !!(warMem.remembered && warMem.truceUntil > this.time);
     const grudge = warMem.remembered ? Math.min(6, warMem.grudges || 0) : 0;
-    let score = 50 + (relation - 50) * 0.4 + (pact ? 28 : 0) - (feud ? 45 : 0) - (activeWar ? 42 : 0) - grudge * 4 + (rememberedTruce ? 5 : 0) - borderFriction * 24 - resourceCompetition * 20;
+    const marriageTies = this.activeMarriagesBetween(a.id, b.id).length;
+    const marriageBonus = marriageTies ? Math.min(34, 14 + marriageTies * 8) : 0;
+    let score = 50 + (relation - 50) * 0.4 + (pact ? 28 : 0) + marriageBonus - (feud ? 45 : 0) - (activeWar ? 42 : 0) - grudge * 4 + (rememberedTruce ? 5 : 0) - borderFriction * 24 - resourceCompetition * 20;
     if (this.isTruceOfYears()) score += 6;
     score = clamp(score, 0, 100);
     const stance = score >= 68 ? 'Allied' : score <= 34 ? 'Hostile' : 'Neutral';
     const notes = [];
     if (activeWar) notes.push('At war for land');
+    if (marriageTies) notes.push('Marriage tie');
     if (rememberedTruce) notes.push('Truce remembered');
     else if (grudge >= 1) notes.push('Old grudge');
     if (feud) notes.push('Active feud');
@@ -1710,6 +1717,7 @@ export class AshenSim {
       stance, score: Math.round(score), relation: Math.round(relation),
       borderFriction: Math.round(borderFriction * 100), resourceCompetition: Math.round(resourceCompetition * 100),
       feud, pact, war: !!activeWar, truceRemembered: rememberedTruce, grudge,
+      marriageTies, marriageBonus,
       borderDistance: Math.round(minD), note: notes.join(' · '),
     };
   }
@@ -1721,12 +1729,316 @@ export class AshenSim {
       const m = this.diplomacyMetrics(clans[i], clans[j]);
       if (m) pairs.push(m);
     }
+    const marriages = (this.marriages || []).filter(m => m.active).map(m => {
+      const fest = (this.festivals || []).find(f => f.active && f.kind === 'wedding' && f.marriageId === m.id);
+      const ca = this.clanMap[m.aClan], cb = this.clanMap[m.bClan];
+      return {
+        id: m.id, a: m.a, b: m.b, aName: m.aName, bName: m.bName,
+        aClan: m.aClan, bClan: m.bClan,
+        aClanName: ca ? ca.name : (m.aClanName || m.aClan),
+        bClanName: cb ? cb.name : (m.bClanName || m.bClan),
+        aTint: ca ? ca.tint : '#c9a25c', bTint: cb ? cb.tint : '#c9a25c',
+        since: m.at, weddingNow: !!fest,
+      };
+    });
     return {
       truce: this.isTruceOfYears(),
       day: this.day,
       truceDaysLeft: this.isTruceOfYears() ? Math.max(0, TRUCE_DAYS - this.day + 1) : 0,
+      marriages,
       pairs,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Marriages, weddings and house alliances
+  // ---------------------------------------------------------------------------
+
+  marriageStatus(agent) {
+    if (!agent || agent.dead) return null;
+    const clan = this.clanMap[agent.clan];
+    if (!clan || clan.id === 'outlaw' || clan.hidden) return null;
+    if (this.kingId === agent.id) return 'highKing';
+    if (clan.leaderId === agent.id) return 'chief';
+    if (this.holdings && this.holdings.some(h => h.lordId === agent.id)) return 'lord';
+    if (this.kingHeirId === agent.id) return 'crownHeir';
+    if (this.clans.some(c => c.heirId === agent.id)) return 'heir';
+    if (clan.regentId === agent.id || this.kingRegentId === agent.id) return 'regent';
+    return null;
+  }
+
+  marriageRank(agent) {
+    const st = this.marriageStatus(agent);
+    if (!st) return 0;
+    if (st === 'highKing') return 5;
+    if (st === 'chief') return 4;
+    if (st === 'lord') return 3;
+    if (st === 'crownHeir') return 2.5;
+    if (st === 'heir') return 2;
+    return 1.5;
+  }
+
+  isUnmarried(agent) {
+    if (!agent || agent.dead) return false;
+    if (agent.spouseId) {
+      const s = this.agent(agent.spouseId);
+      if (s && !s.dead) return false;
+    }
+    return !(this.marriages || []).some(m => m.active && (m.a === agent.id || m.b === agent.id));
+  }
+
+  marriageEligible(agent) {
+    if (!agent || agent.dead || agent.exiled || agent.age < 16) return false;
+    if (agent.clan === 'outlaw') return false;
+    const clan = this.clanMap[agent.clan];
+    if (!clan || clan.hidden) return false;
+    if (!this.marriageStatus(agent)) return false;
+    if (!this.isUnmarried(agent)) return false;
+    if (agent.warbandId || agent.mootId || agent.festivalId || agent.missionary || agent.order) return false;
+    return true;
+  }
+
+  closeKin(a, b) {
+    if (!a || !b || a.id === b.id) return true;
+    const ap = a.parents || [], bp = b.parents || [];
+    if (ap.includes(b.id) || bp.includes(a.id)) return true;
+    for (const p of ap) if (bp.includes(p)) return true;
+    return false;
+  }
+
+  weddingSitesFor(a, b) {
+    const houses = new Set([a.clan, b.clan]);
+    return (this.structures || []).filter(s => s.built && !s.destroyed && !s.neutral && (s.type === 'shrine' || s.type === 'keep') && (houses.has(s.clan) || s.royal || s.clan === 'crown'));
+  }
+
+  activeMarriagesBetween(a, b) {
+    if (!a || !b || a === b) return [];
+    const key = [a, b].sort().join('|');
+    return (this.marriages || []).filter(m => m.active && [m.aClan, m.bClan].sort().join('|') === key);
+  }
+
+  hasMarriageTie(a, b) {
+    if (!a || !b || a === b) return false;
+    const key = [a, b].sort().join('|');
+    return (this.marriages || []).some(m => m.active && [m.aClan, m.bClan].sort().join('|') === key);
+  }
+
+  activeMarriageOf(agent) {
+    if (!agent) return null;
+    return (this.marriages || []).find(m => m.active && (m.a === agent.id || m.b === agent.id)) || null;
+  }
+
+  spouseOf(agent) {
+    if (!agent || !agent.spouseId) return null;
+    const s = this.agent(agent.spouseId);
+    return s && !s.dead ? s : null;
+  }
+
+  endMarriage(m, reason = 'ended', endedBy = null) {
+    if (!m || !m.active) return;
+    m.active = false; m.endedAt = this.time; m.endReason = reason; m.endedBy = endedBy;
+    const partners = [this.agent(m.a), this.agent(m.b)];
+    for (const p of partners) {
+      if (!p) continue;
+      if (p.marriageId === m.id || p.spouseId === m.a || p.spouseId === m.b) {
+        p.spouseId = null; p.marriageId = null;
+        if (!p.dead && !p.exiled) { p.widowedAt = this.time; p.courtCd = 18 + this.rand() * 14; }
+      }
+    }
+    if (m.festivalId && this.festivals) {
+      const fest = this.festivals.find(f => f.id === m.festivalId && f.active);
+      if (fest) this.endFestival(fest);
+    }
+    if (reason === 'death') {
+      const dead = endedBy ? this.agent(endedBy) : null;
+      const survivor = partners.find(p => p && p.id !== endedBy);
+      if (dead && survivor) {
+        const ca = this.clanMap[m.aClan], cb = this.clanMap[m.bClan];
+        const houses = `${ca ? ca.name : m.aClan} and the ${cb ? cb.name : m.bClan}`;
+        this.log('A Marriage Ends', `${dead.name} is dead, and the marriage tie between the ${houses} ends. ${survivor.name} is left widowed.`, 'succession', false);
+      }
+    }
+  }
+
+  endMarriagesWith(agent, reason = 'death') {
+    if (!agent) return;
+    for (const m of [...(this.marriages || [])]) {
+      if (m.active && (m.a === agent.id || m.b === agent.id)) this.endMarriage(m, reason, agent.id);
+    }
+  }
+
+  updateMarriages(dt) {
+    if (!this.marriages) return;
+    for (const a of this.agents) {
+      if (a.dead) continue;
+      if (a.courtCd > 0) a.courtCd = Math.max(0, a.courtCd - dt);
+      if (a.spouseId) {
+        const s = this.agent(a.spouseId);
+        if (!s || s.dead || a.clan === 'outlaw' || s.clan === 'outlaw') {
+          const m = this.marriages.find(x => x.active && (x.a === a.id || x.b === a.id));
+          if (m) this.endMarriage(m, s && s.dead ? 'death' : 'ended', s && s.dead ? s.id : null);
+          else { a.spouseId = null; a.marriageId = null; }
+        }
+      }
+    }
+    // A marriage tie keeps trade roads open between the two houses while it stands.
+    for (const m of this.marriages) {
+      if (!m.active) continue;
+      const key = [m.aClan, m.bClan].sort().join('|');
+      const p = this.tradePacts.get(key);
+      if (!p) this.tradePacts.set(key, { since: this.time, until: this.time + PACTS_DURATION });
+      else if (p.until < this.time + PACTS_DURATION * 0.75) p.until = this.time + PACTS_DURATION;
+    }
+    this.marriageCheckT -= dt;
+    if (this.marriageCheckT <= 0) {
+      this.marriageCheckT = 6 + this.rand() * 4;
+      this.tryCourtMatches();
+    }
+  }
+
+  tryCourtMatches() {
+    const eligible = this.agents.filter(a => this.marriageEligible(a) && (a.courtCd || 0) <= 0);
+    if (eligible.length < 2) return;
+    const siteHouses = new Set();
+    let royalSite = false;
+    for (const s of this.structures) {
+      if (!s.built || s.destroyed || s.neutral || (s.type !== 'shrine' && s.type !== 'keep')) continue;
+      if (s.royal || s.clan === 'crown') royalSite = true;
+      else siteHouses.add(s.clan);
+    }
+    if (!royalSite && siteHouses.size === 0) return;
+    const hasSite = (ca, cb) => royalSite || siteHouses.has(ca) || siteHouses.has(cb);
+    const pairs = [];
+    for (let i = 0; i < eligible.length; i++) {
+      const A = eligible[i];
+      for (let j = i + 1; j < eligible.length; j++) {
+        const B = eligible[j];
+        if (A.sex === B.sex || A.clan === B.clan) continue;
+        if (A.spouseId || B.spouseId) continue;
+        if (this.warActiveBetween(A.clan, B.clan)) continue;
+        if (this.closeKin(A, B)) continue;
+        if (!hasSite(A.clan, B.clan)) continue;
+        const rel = this.relationOf(A.clan, B.clan);
+        const ties = this.activeMarriagesBetween(A.clan, B.clan).length;
+        const feud = this.feuds.has([A.clan, B.clan].sort().join('|'));
+        const score = (this.marriageRank(A) + this.marriageRank(B)) * 8 + rel * 0.35 + this.rand() * 35 - ties * 9 - (feud ? 8 : 0);
+        pairs.push({ A, B, score });
+      }
+    }
+    if (pairs.length) {
+      pairs.sort((x, y) => y.score - x.score);
+      const used = new Set();
+      const clanPairs = new Set();
+      let weddings = 0;
+      for (const p of pairs) {
+        if (weddings >= 2) break;
+        if (used.has(p.A.id) || used.has(p.B.id)) continue;
+        const cp = [p.A.clan, p.B.clan].sort().join('|');
+        if (clanPairs.has(cp)) continue;
+        if (this.holdWedding(p.A, p.B)) { used.add(p.A.id); used.add(p.B.id); clanPairs.add(cp); weddings++; }
+      }
+    }
+    for (const a of eligible) {
+      if (a.spouseId || this.activeMarriageOf(a)) continue;
+      if ((a.courtCd || 0) <= 0) a.courtCd = 8 + this.rand() * 12;
+    }
+  }
+
+  holdWedding(a, b) {
+    if (!a || !b || a.dead || b.dead || a.sex === b.sex || a.clan === b.clan) return null;
+    if (!this.isUnmarried(a) || !this.isUnmarried(b)) return null;
+    if (this.warActiveBetween(a.clan, b.clan)) return null;
+    const sites = this.weddingSitesFor(a, b);
+    if (!sites.length) return null;
+    const site = sites[Math.floor(this.rand() * sites.length) % sites.length];
+    const ca = this.clanMap[a.clan], cb = this.clanMap[b.clan];
+    if (!ca || !cb || ca.id === 'outlaw' || cb.id === 'outlaw') return null;
+    if ((ca.pop || 0) <= 0 || (cb.pop || 0) <= 0) return null;
+    const m = {
+      id: ++this.marriageSeq, a: a.id, b: b.id, aName: a.name, bName: b.name,
+      aClan: a.clan, bClan: b.clan, aClanName: ca.name, bClanName: cb.name,
+      aRank: this.marriageStatus(a), bRank: this.marriageStatus(b),
+      at: this.time, siteId: site.id, siteType: site.type, siteName: STRUCTURES[site.type]?.name || 'the holy ground',
+      active: true, festivalId: null, endedAt: 0, endReason: null, endedBy: null,
+    };
+    this.marriages.push(m);
+    a.spouseId = b.id; b.spouseId = a.id;
+    a.marriageId = m.id; b.marriageId = m.id;
+    a.marriedAt = b.marriedAt = this.time;
+    a.widowedAt = b.widowedAt = 0;
+    a.courtCd = b.courtCd = 0;
+    this.adjustRelation(a.clan, b.clan, 18);
+    this.formTradePact(a.clan, b.clan, { silent: true });
+    this.setFeud(a.clan, b.clan, false, { quiet: true });
+    const fest = this.startWeddingFestival(m, a, b, site);
+    m.festivalId = fest ? fest.id : null;
+    const hostClan = this.clanMap[fest?.clan] || ca;
+    const royal = m.aRank === 'highKing' || m.bRank === 'highKing' || m.aRank === 'chief' || m.bRank === 'chief' || m.aRank === 'lord' || m.bRank === 'lord';
+    const first = this.first('first_wedding', () => this.log('The First Wedding',
+      `${a.name} of the ${ca.name} and ${b.name} of the ${cb.name} are wed at the ${m.siteName} of the ${hostClan.name}. Drums beat and both houses feast together. Their marriage binds the ${ca.name} and the ${cb.name} in alliance: old quarrels are set aside, trade roads open between them, and neither house may take up arms against the other while the bond stands.`,
+      'politics', true));
+    if (!first) {
+      this.log(royal ? 'A Noble Marriage' : 'A Wedding Is Held',
+        `${a.name} of the ${ca.name} and ${b.name} of the ${cb.name} are wed at the ${m.siteName}${site.type === 'shrine' ? ' before the standing stones' : ' in the keep’s hall'}. Feasting follows, and the marriage tie binds their houses in alliance — trade opens between them and war is laid aside while the bond holds.`,
+        'politics', royal);
+    }
+    return m;
+  }
+
+  startWeddingFestival(m, a, b, site) {
+    if (!site) return null;
+    const id = ++this.festivalSeq;
+    const L = FESTIVAL_LAYOUT;
+    const participants = [];
+    const coupleSlots = [
+      { a, role: a.sex === 'f' ? 'bride' : 'groom', angle: 0.35, radius: 1.05 },
+      { a: b, role: b.sex === 'f' ? 'bride' : 'groom', angle: 0.35 + Math.PI, radius: 1.05 },
+    ];
+    for (const cs of coupleSlots) {
+      participants.push({
+        id: cs.a.id, role: cs.role,
+        slotX: clamp(site.x + Math.cos(cs.angle) * cs.radius, -WORLD_LIMIT, WORLD_LIMIT),
+        slotZ: clamp(site.z + Math.sin(cs.angle) * cs.radius, -WORLD_LIMIT, WORLD_LIMIT),
+      });
+    }
+    const used = new Set([a.id, b.id]);
+    const pool = this.agents.filter(x =>
+      !x.dead && (x.clan === m.aClan || x.clan === m.bClan) && !used.has(x.id) && x.age >= 16 &&
+      !x.warbandId && !x.mootId && !x.festivalId && !x.missionary && !x.order && x.clanRole !== 'herder'
+    ).sort((x, y) => (Math.hypot(x.x - site.x, x.z - site.z) - Math.hypot(y.x - site.x, y.z - site.z)) || (x.id - y.id));
+    const slotSpecs = [];
+    for (let i = 0; i < 2 && slotSpecs.length < pool.length; i++) slotSpecs.push({ role: 'drummer', angle: L.drumAngles[i], radius: L.drumAgentRadius });
+    for (let i = 0; i < 4 && slotSpecs.length < pool.length; i++) slotSpecs.push({ role: 'dancer', angle: L.dancerAngles[i], radius: L.dancerRadius });
+    for (let i = 0; i < 2 && slotSpecs.length < pool.length; i++) slotSpecs.push({ role: 'feaster', angle: L.feasterAngles[i], radius: L.feasterRadius });
+    for (let i = 0; i < slotSpecs.length; i++) {
+      const sp = slotSpecs[i], x = pool[i];
+      participants.push({
+        id: x.id, role: sp.role,
+        slotX: clamp(site.x + Math.cos(sp.angle) * sp.radius, -WORLD_LIMIT, WORLD_LIMIT),
+        slotZ: clamp(site.z + Math.sin(sp.angle) * sp.radius, -WORLD_LIMIT, WORLD_LIMIT),
+      });
+    }
+    const hostClan = (site.clan === m.aClan || site.clan === m.bClan) ? site.clan : m.aClan;
+    const fest = {
+      id, active: true, kind: 'wedding', marriageId: m.id, couple: [a.id, b.id], clans: [m.aClan, m.bClan],
+      clan: hostClan, doctrine: null, doctrineName: '', cultName: '',
+      shrineId: site.id, siteType: site.type, x: site.x, z: site.z,
+      name: `Wedding of ${a.name} & ${b.name}`, seasonIndex: this.seasonIndex,
+      startedAt: this.time, endsAt: this.time + 18, participants,
+    };
+    for (const p of participants) {
+      const x = this.agent(p.id);
+      if (!x) continue;
+      x.festivalId = id; x.festivalRole = p.role;
+      x.action = 'socialize'; x.lastChoice = BRAIN_ACTIONS.indexOf('socialize');
+      x.target = null; x.targetKey = null; x.targetPoint = null;
+      x.working = 0; x.thinkTimer = 999; x.sprinting = false; x.moving = false; x.walkSpeed = 0;
+      // Travel to the shrine or keep for the ceremony and feast.
+      x.x = p.slotX; x.z = p.slotZ; x.y = groundHeight(x.x, x.z);
+    }
+    this.festivals.push(fest);
+    this.religion.festivals = (this.religion.festivals || 0) + 1;
+    return fest;
   }
 
   nearestHostile(agent, maxDist) {
@@ -2417,6 +2729,7 @@ export class AshenSim {
     this.updateAgents(dt);
     this.updateJustice(dt);
     this.updateFaith(dt);
+    this.updateMarriages(dt);
     this.updateHusbandry(dt);
     this.updateWarbands(dt);
     this.updateWars(dt);
@@ -3232,6 +3545,7 @@ export class AshenSim {
     if (a.dead) return;
     a.dead = true; a.deathCause = cause; a.health = 0; a.diedAt = this.time;
     a.working = 0; a.action = 'dead';
+    if (a.spouseId || (this.marriages || []).some(m => m.active && (m.a === a.id || m.b === a.id))) this.endMarriagesWith(a, 'death');
     this.bones.push({ id: this.boneId++, x: a.x, z: a.z, y: groundHeight(a.x, a.z), rot: a.facing, type: 'human', born: this.time, clan: a.clan });
     if (this.bones.length > 70) this.bones.shift();
     if (killer) {
@@ -3325,13 +3639,13 @@ export class AshenSim {
     this.tradeRelations.set(key, clamp(this.relationOf(a, b) + delta, 0, 100));
   }
 
-  formTradePact(a, b) {
+  formTradePact(a, b, opts = {}) {
     const key = [a, b].sort().join('|');
     const existing = this.tradePacts.get(key);
-    if (existing && existing.until > this.time) { existing.until = this.time + PACTS_DURATION; return; }
+    if (existing && existing.until > this.time) { existing.until = Math.max(existing.until, this.time + PACTS_DURATION); return; }
     this.tradePacts.set(key, { since: this.time, until: this.time + PACTS_DURATION });
     const ca = this.clanMap[a], cb = this.clanMap[b];
-    if (!ca || !cb) return;
+    if (!ca || !cb || opts.silent) return;
     this.log('A Trade Pact Is Sworn', `${ca.name} and the ${cb.name} bind themselves to open stalls and safe roads. Pack-mules shall pass between them, and old quarrels are set aside while the pact holds.`, 'trade', true);
   }
 
@@ -4865,11 +5179,35 @@ export class AshenSim {
 
   childCandidates(leader, clanId) {
     const out = [];
-    for (const cid of leader.children || []) {
+    const seen = new Set();
+    const add = (cid) => {
       const a = this.agent(cid);
-      if (a && !a.dead && a.clan === clanId) out.push(a);
+      if (!a || a.dead || a.exiled || a.clan === 'outlaw' || a.id === leader.id || seen.has(a.id)) return;
+      seen.add(a.id);
+      out.push(a);
+    };
+    for (const cid of leader.children || []) add(cid);
+    // Children of a marriage inherit claims through both parents, whichever house they were born into.
+    for (const m of this.marriages || []) {
+      if (!m.active || (m.a !== leader.id && m.b !== leader.id)) continue;
+      const spouse = this.agent(m.a === leader.id ? m.b : m.a);
+      if (!spouse || spouse.dead) continue;
+      for (const cid of spouse.children || []) {
+        const c = this.agent(cid);
+        if (!c || c.dead) continue;
+        if ((c.parents || []).includes(leader.id) || (leader.children || []).includes(c.id)) add(cid);
+      }
     }
     return out;
+  }
+
+  nobleParentCount(a) {
+    let n = 0;
+    for (const pid of a.parents || []) {
+      const p = this.agent(pid);
+      if (p && this.marriageStatus(p)) n++;
+    }
+    return n;
   }
 
   bloodKinCandidates(leader, clanId) {
@@ -4927,11 +5265,14 @@ export class AshenSim {
       basis = 'chosen successor';
     }
     if (!pool.length) return null;
-    pool.sort((a, b) => this.heirScore(b) - this.heirScore(a));
+    const claimScore = (a) => this.heirScore(a) + this.nobleParentCount(a) * 6;
+    pool.sort((a, b) => claimScore(b) - claimScore(a));
     const best = pool[0];
     let label;
-    if (basis === 'child') label = best.age < 16 ? (pool.length > 1 ? 'eldest/strongest child heir' : 'child heir') : (pool.length > 1 ? 'strongest/eldest child' : 'only child');
-    else if (basis === 'blood kin') label = 'nearest blood kin';
+    if (basis === 'child') {
+      label = best.age < 16 ? (pool.length > 1 ? 'eldest/strongest child heir' : 'child heir') : (pool.length > 1 ? 'strongest/eldest child' : 'only child');
+      if (best.clan !== clanId) label += ' through marriage tie';
+    } else if (basis === 'blood kin') label = 'nearest blood kin';
     else label = 'chosen successor';
     return { agent: best, basis, label, pool };
   }
@@ -4960,12 +5301,14 @@ export class AshenSim {
       }
     }
     if (!pool.length) return { agent: null, basis, label: basis, pool: [] };
-    const score = (a) => this.heirScore(a) + (this.clanMap[a.clan]?.leaderId === a.id ? 26 : 0);
+    const score = (a) => this.heirScore(a) + (this.clanMap[a.clan]?.leaderId === a.id ? 26 : 0) + this.nobleParentCount(a) * 6;
     pool.sort((a, b) => score(b) - score(a));
     const best = pool[0];
     let label;
-    if (basis === 'child') label = best.age < 16 ? (pool.length > 1 ? 'eldest/strongest child heir' : 'child heir') : (pool.length > 1 ? 'strongest/eldest child' : 'only child');
-    else if (basis === 'blood kin') label = 'nearest blood kin';
+    if (basis === 'child') {
+      label = best.age < 16 ? (pool.length > 1 ? 'eldest/strongest child heir' : 'child heir') : (pool.length > 1 ? 'strongest/eldest child' : 'only child');
+      if (best.clan !== king.clan) label += ' through marriage tie';
+    } else if (basis === 'blood kin') label = 'nearest blood kin';
     else label = 'chosen successor';
     return { agent: best, basis, label, pool };
   }
@@ -5141,7 +5484,8 @@ export class AshenSim {
 
   chiefSuccession(clan, dead, savedHeirId) {
     const prevHeir = savedHeirId ? this.agent(savedHeirId) : null;
-    let candidate = prevHeir && !prevHeir.dead && prevHeir.clan === clan.id ? prevHeir : null;
+    const prevValid = prevHeir && !prevHeir.dead && (prevHeir.clan === clan.id || (dead.children || []).includes(prevHeir.id));
+    let candidate = prevValid ? prevHeir : null;
     let basis = clan.heirBasis || 'heir';
     const declared = !!candidate;
     if (!candidate) {
@@ -5368,7 +5712,8 @@ export class AshenSim {
         }
       }
       const heir = c.heirId ? this.agent(c.heirId) : null;
-      if (!heir || heir.dead || heir.clan !== c.id || heir.id === leader.id || heir.id === c.regentId) {
+      const heirIsChild = !!(heir && (leader.children || []).includes(heir.id));
+      if (!heir || heir.dead || (heir.clan !== c.id && !heirIsChild) || heir.id === leader.id || heir.id === c.regentId) {
         this.declareHeirFor(c, { quiet: false });
         dirty = true;
       }
@@ -5511,7 +5856,8 @@ export class AshenSim {
       d.highKing = this.kingId === a.id;
       d.chief = !d.highKing && !!clan && clan.leaderId === a.id;
       d.crownHeir = !d.highKing && this.kingHeirId === a.id;
-      d.heir = !d.highKing && !d.crownHeir && !!clan && clan.heirId === a.id;
+      const heirOfClan = (!d.highKing && !d.crownHeir && !d.chief) ? this.clans.find(c => c.heirId === a.id) : null;
+      d.heir = !d.highKing && !d.crownHeir && !d.chief && !!heirOfClan && !!clan;
       d.regent = this.kingRegentId === a.id || (!!clan && clan.regentId === a.id);
       d.claimant = claimants.has(a.id);
       let t = '';
@@ -5841,6 +6187,7 @@ export class AshenSim {
   canDeclareWar(attackerId, defenderId, opts = {}) {
     const A = this.clanMap[attackerId], D = this.clanMap[defenderId];
     if (!A || !D || A.id === 'outlaw' || D.id === 'outlaw' || A.hidden || D.hidden) return { ok: false, reason: 'invalid' };
+    if (this.hasMarriageTie(attackerId, defenderId)) return { ok: false, reason: 'marriage' };
     if ((A.pop || 0) < 8 || (D.pop || 0) < 6) return { ok: false, reason: 'pop' };
     if (this.warActiveBetween(attackerId, defenderId)) return { ok: false, reason: 'already' };
     if (this.wars.some(w => w.status === 'active' && w.attacker === attackerId)) return { ok: false, reason: 'busy' };
@@ -5861,6 +6208,7 @@ export class AshenSim {
   }
 
   declareWar(attackerId, defenderId, info = null) {
+    if (this.hasMarriageTie(attackerId, defenderId)) return null;
     const chk = info && info.ok ? info : this.canDeclareWar(attackerId, defenderId);
     if (!chk.ok) return null;
     const A = this.clanMap[attackerId], D = this.clanMap[defenderId];
@@ -7009,7 +7357,7 @@ export class AshenSim {
 
   festivalForClan(clanId) {
     if (!clanId || !this.festivals) return null;
-    return this.festivals.find(f => f.active && f.clan === clanId) || null;
+    return this.festivals.find(f => f.active && f.clan === clanId && f.kind !== 'wedding') || null;
   }
 
   adoptDoctrine(clan, doctrineId, opts = {}) {
@@ -7142,9 +7490,16 @@ export class AshenSim {
 
   updateFestival(fest, dt) {
     if (!fest || !fest.active) return;
+    const isWedding = fest.kind === 'wedding';
     const shrine = this.structures.find(s => s.id === fest.shrineId && s.built);
     const clan = this.clanMap[fest.clan];
-    if (!shrine || !clan || clan.pop <= 0) { this.endFestival(fest); return; }
+    if (!shrine || !clan) { this.endFestival(fest); return; }
+    if (isWedding) {
+      const couple = fest.couple || [];
+      const gone = couple.length < 2 || couple.some(id => { const a = this.agent(id); return !a || a.dead; });
+      const homeClans = fest.clans || [];
+      if (gone || !homeClans.some(id => (this.clanMap[id]?.pop || 0) > 0)) { this.endFestival(fest); return; }
+    } else if (clan.pop <= 0) { this.endFestival(fest); return; }
     fest.x = shrine.x; fest.z = shrine.z;
     for (const p of fest.participants) {
       const a = this.agent(p.id);
@@ -7164,8 +7519,9 @@ export class AshenSim {
       a.loyalty = Math.min(100, a.loyalty + dt * 0.15);
       this.addReward(a, dt * 0.2);
     }
+    const festClans = isWedding ? (fest.clans || [fest.clan]) : [fest.clan];
     for (const a of this.agents) {
-      if (a.dead || a.clan !== fest.clan) continue;
+      if (a.dead || !festClans.includes(a.clan)) continue;
       if ((a.x - fest.x) ** 2 + (a.z - fest.z) ** 2 > 144) continue;
       a.hunger = Math.max(0, a.hunger - dt * 1.4);
       if (a.health < a.maxHealth) a.health = Math.min(a.maxHealth, a.health + dt * 0.25);
@@ -7196,7 +7552,10 @@ export class AshenSim {
   }
 
   updateFaith(dt) {
-    if (!this.knows.has('faith')) return;
+    if (!this.knows.has('faith')) {
+      if (this.festivals && this.festivals.length) for (const fest of [...this.festivals]) this.updateFestival(fest, dt);
+      return;
+    }
     for (const clan of this.clans) {
       if (clan.id === 'outlaw' || clan.hidden || clan.pop <= 0) continue;
       const signals = this.clanDoctrineSignals(clan);
@@ -7353,10 +7712,17 @@ export class AshenSim {
         conversions: c.conversions || 0,
       };
     });
-    const activeFestivals = this.festivals.filter(f => f.active).map(f => ({
-      id: f.id, clan: f.clan, clanName: this.clanMap[f.clan]?.name || f.clan,
-      name: f.name, x: f.x, z: f.z, doctrineName: f.doctrineName, participants: f.participants.length,
-    }));
+    const activeFestivals = this.festivals.filter(f => f.active).map(f => {
+      const wedding = f.kind === 'wedding';
+      const clanName = wedding
+        ? (f.clans || []).map(id => this.clanMap[id]?.name || id).join(' & ')
+        : (this.clanMap[f.clan]?.name || f.clan);
+      return {
+        id: f.id, clan: f.clan, clanName,
+        name: f.name, x: f.x, z: f.z, doctrineName: f.doctrineName, participants: f.participants.length,
+        kind: f.kind || 'festival',
+      };
+    });
     const missionaries = this.agents.filter(a => !a.dead && a.missionary).map(a => ({
       name: a.name,
       from: this.clanMap[a.missionary.fromClan]?.name || '',
@@ -7930,6 +8296,7 @@ export class AshenSim {
         }
         if (this.kingId === accused.id) this.kingId = null;
         accused.clan = 'outlaw'; accused.loyalty = 18; accused.title = ''; accused.outlawT = 0;
+        this.endMarriagesWith(accused, 'exile');
         if (wasLeader) this.assignChiefs(true, oldClan.id);
         this.refreshTitles();
         text = `At ${siteName}, ${judgeName} pronounces exile upon ${accused.name} for the killing of ${c.victimName || 'a rival'}. Their name is struck from the ${oldClan ? oldClan.name : 'clan'} rolls; they are driven into the wild as an outlaw.`;
@@ -7959,6 +8326,7 @@ export class AshenSim {
     for (const h of this.holdings) if (h.lordId === agent.id) { h.lordId = null; h.fealty = 'sworn'; }
     if (agent.clanRole === 'herder') { agent.clanRole = null; agent.herderOf = null; }
     agent.dead = true; agent.exiled = true; agent.deathCause = 'exiled'; agent.health = 0; agent.diedAt = this.time;
+    this.endMarriagesWith(agent, 'exile');
     agent.action = 'dead'; agent.title = ''; agent.target = null; agent.targetKey = null; agent.targetPoint = null; agent.moving = false;
     this.refreshTitles();
   }
@@ -8101,11 +8469,17 @@ export class AshenSim {
     this.festivals = [];
     this.festivalSeq = 0;
     this.missionarySeq = 0;
+    this.marriages = [];
+    this.marriageSeq = 0;
+    this.marriageCheckT = 4 + this.rand() * 4;
     for (const c of this.clans) {
       c.doctrine = null; c.cultName = null; c.festivalSeason = -1; c.nextFestivalAt = 0; c.nextMissionaryAt = 0; c.conversions = 0;
       c.doctrineStressT = 0; c.doctrineBountyT = 0; c.lastDoctrineShift = -999; c.doctrineSignals = null;
     }
-    for (const a of this.agents) { a.cult = null; a.festivalId = null; a.festivalRole = null; a.missionary = null; }
+    for (const a of this.agents) {
+      a.cult = null; a.festivalId = null; a.festivalRole = null; a.missionary = null;
+      a.spouseId = null; a.marriageId = null; a.marriedAt = 0; a.widowedAt = 0; a.courtCd = 0;
+    }
     this.treasury = century.treasury;
     this.stock = { ...century.stock };
     this.royalBuildQueue = [];
@@ -8536,6 +8910,7 @@ export class AshenSim {
   relationLabel(a, b) {
     if (a === b) return 'Kin';
     if (a === 'outlaw' || b === 'outlaw') return 'Outlaw';
+    if (this.hasMarriageTie(a, b)) return 'Marriage Alliance';
     if (this.hasTradePact(a, b)) return 'Trade Pact';
     return this.feuds.has([a, b].sort().join('|')) ? 'Feud' : 'Neutral';
   }

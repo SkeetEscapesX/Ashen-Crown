@@ -809,9 +809,11 @@ function start() {
       const gn = [['Muscle', g.muscle], ['Height', g.height], ['Disease res.', g.diseaseResist], ['Metabolism', g.metabolism], ['Fertility', g.fertility], ['Longevity', g.longevity], ['Aggression', g.aggression], ['Curiosity', g.curiosity], ['Sociability', g.sociability], ['Cold resist.', g.coldResist]];
       el.genomeBars.innerHTML = gn.map(([l, v]) => barRow(l, v, '#9a8a6f', Math.round(v * 100))).join('');
       const inv = a.inv;
+      const spouse = a.spouseId ? sim.agent(a.spouseId) : null;
+      const wedLine = spouse && !spouse.dead ? ` · Wed to <strong>${esc(spouse.name)}</strong> of the ${esc(clanOfA(spouse).name)}` : (a.widowedAt ? ' · Widowed' : '');
       el.gearList.innerHTML = `
         <strong>${a.weapon ? WEAPONS[a.weapon].name : 'Bare hands'}</strong>${a.armor ? ' · iron chest-plate' : ''}${a.cloak ? ' · hide cloak' : ''}<br>
-        Scars: <strong>${a.scars}</strong> · Kills: <strong>${a.kills}</strong> · Children: <strong>${a.children.length}</strong><br>
+        Scars: <strong>${a.scars}</strong> · Kills: <strong>${a.kills}</strong> · Children: <strong>${a.children.length}</strong>${wedLine}<br>
         Larder: <strong>${inv.food.toFixed(1)}</strong> grain · <strong>${inv.wood.toFixed(1)}</strong> wood · <strong>${inv.stone.toFixed(1)}</strong> stone<br>
         <strong>${inv.iron.toFixed(1)}</strong> iron · <strong>${inv.clay.toFixed(1)}</strong> clay · <strong>${inv.hide.toFixed(1)}</strong> hide
         <span class="tagline">${a.dead ? 'Died of ' + esc(a.deathCause) + ' · ' : ''}Generation ${a.generation}${a.isFounder ? ' · First Waking' : ''}</span>`;
@@ -2467,7 +2469,7 @@ function start() {
     const sig = JSON.stringify([
       rep.faithKnown,
       rep.clans.map(c => [c.id, c.doctrineId, c.cultName, c.festivalName, c.missionaryName, c.missionaryTo]),
-      rep.activeFestivals.map(f => [f.id, f.name, f.clan, f.participants]),
+      rep.activeFestivals.map(f => [f.id, f.kind, f.name, f.clan, f.clanName, f.participants]),
       rep.missionaries.map(m => [m.name, m.from, m.to, m.phase]),
     ]);
     if (force || sig !== faithSig) {
@@ -2483,7 +2485,14 @@ function start() {
     const status = el.faithPanel.querySelector('#faithStatus');
     if (status) {
       let txt;
-      if (rep.activeFestivals.length) txt = `Festival: ${rep.activeFestivals.map(f => `${f.name} (${f.clanName})`).join(' · ')}`;
+      if (rep.activeFestivals.length) {
+        const fests = rep.activeFestivals.filter(f => f.kind !== 'wedding');
+        const weddings = rep.activeFestivals.filter(f => f.kind === 'wedding');
+        const parts = [];
+        if (fests.length) parts.push(`Festival: ${fests.map(f => `${f.name} (${f.clanName})`).join(' · ')}`);
+        for (const w of weddings) parts.push(`${w.name} · ${w.clanName}`);
+        txt = parts.join(' · ');
+      }
       else if (rep.missionaries.length) txt = `Missionary abroad: ${rep.missionaries.map(m => `${m.name} → ${m.to}`).join(' · ')}`;
       else if (!rep.faithKnown) txt = 'The old rites are not yet kept';
       else txt = `${rep.clans.filter(c => c.doctrineName).length}/${rep.clans.length} clans hold a doctrine`;

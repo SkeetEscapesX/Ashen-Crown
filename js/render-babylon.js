@@ -293,6 +293,8 @@ export class AshenRenderer {
     this.borderTimer = 0;
     this.warViews = new Map();
     this.warTimer = 0;
+    this.weddingViews = new Map();
+    this.weddingTimer = 0;
     this.tiltEl = null;
     this.tiltKey = -1;
     this.ghost = null;
@@ -1380,6 +1382,62 @@ export class AshenRenderer {
     }
   }
 
+  updateWeddingOverlay() {
+    const fests = (this.sim.festivals || []).filter(f => f.active && f.kind === 'wedding');
+    const seen = new Set();
+    for (const f of fests) {
+      seen.add(f.id);
+      let v = this.weddingViews.get(f.id);
+      if (!v) {
+        const root = new B.TransformNode('weddingBanner_' + f.id, this.scene);
+        const pole = B.MeshBuilder.CreateCylinder('wedPole', { diameterTop: 0.11, diameterBottom: 0.16, height: 5.2, tessellation: 6 }, this.scene);
+        pole.material = this.mats.woodDark; pole.position.y = 2.6; pole.parent = root; pole.isPickable = false;
+        const flagL = B.MeshBuilder.CreatePlane('wedFlagL', { width: 1.5, height: 0.9, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
+        flagL.position.set(-0.9, 4.5, 0); flagL.rotation.y = 0.25; flagL.parent = root; flagL.isPickable = false;
+        const flagR = B.MeshBuilder.CreatePlane('wedFlagR', { width: 1.5, height: 0.9, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
+        flagR.position.set(0.9, 4.5, 0); flagR.rotation.y = -0.25; flagR.parent = root; flagR.isPickable = false;
+        const dt = new B.DynamicTexture('wedLabel_' + f.id, { width: 360, height: 108 }, this.scene, true);
+        dt.hasAlpha = true;
+        const mat = new B.StandardMaterial('wedLabelMat_' + f.id, this.scene);
+        mat.diffuseTexture = dt; mat.emissiveTexture = dt; mat.emissiveColor = B.Color3.White();
+        mat.useAlphaFromDiffuseTexture = true; mat.backFaceCulling = false;
+        const plane = B.MeshBuilder.CreatePlane('wedLabel', { width: 7.4, height: 2.2, sideOrientation: B.Mesh.DOUBLESIDE }, this.scene);
+        plane.position.set(0, 6.4, 0); plane.billboardMode = B.Mesh.BILLBOARDMODE_ALL; plane.material = mat; plane.parent = root; plane.isPickable = false;
+        v = { root, flagL, flagR, plane, dt, mat, sig: '' };
+        this.weddingViews.set(f.id, v);
+      }
+      const gy = groundHeight(f.x, f.z);
+      v.root.position.set(f.x, gy + 0.05, f.z);
+      const cA = this.mats.clan[(f.clans || [])[0]] || this.mats.clan.outlaw;
+      const cB = this.mats.clan[(f.clans || [])[1]] || this.mats.clan.outlaw;
+      if (v.flagL.material !== cA.banner) v.flagL.material = cA.banner;
+      if (v.flagR.material !== cB.banner) v.flagR.material = cB.banner;
+      const sig = `${f.id}|${(f.couple || []).join(',')}|${(f.clans || []).join(',')}`;
+      if (sig !== v.sig) {
+        v.sig = sig;
+        const sim = this.sim;
+        const ctx = v.dt.getContext();
+        const W = 360, H = 108;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = 'rgba(8,11,16,0.86)'; ctx.fillRect(2, 2, W - 4, H - 4);
+        ctx.strokeStyle = '#d9a441'; ctx.lineWidth = 3; ctx.strokeRect(2, 2, W - 4, H - 4);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '700 19px Georgia, serif'; ctx.fillStyle = '#f0d596';
+        ctx.fillText('WEDDING', W / 2, 23);
+        const ca = sim.clanMap[(f.clans || [])[0]], cb = sim.clanMap[(f.clans || [])[1]];
+        const names = (f.couple || []).map(id => sim.agent(id)?.name).filter(Boolean);
+        ctx.font = '700 22px Georgia, serif'; ctx.fillStyle = '#f5e8cd';
+        ctx.fillText((names.length === 2 ? `${names[0]} & ${names[1]}` : (f.name || '')).slice(0, 30), W / 2, 54);
+        ctx.font = '600 16px Georgia, serif'; ctx.fillStyle = '#c9b795';
+        ctx.fillText(`${ca ? ca.name : 'House'}  —  ${cb ? cb.name : 'House'}`, W / 2, 84);
+        v.dt.update();
+      }
+    }
+    for (const [id, v] of this.weddingViews) {
+      if (!seen.has(id)) { v.root.dispose(false, false); v.dt.dispose(); this.weddingViews.delete(id); }
+    }
+  }
+
   holdingStatus(h) {
     const lord = h.lordId ? this.sim.agent(h.lordId) : null;
     if (!h.ownerClan && !h.crownDomain && !h.lordId && h.fealty === 'unclaimed') return { key: 'unclaimed', label: 'Unclaimed', color: 0x8ea08a };
@@ -2308,6 +2366,8 @@ export class AshenRenderer {
     if (this.borderTimer <= 0) { this.borderTimer = 3; this.updateHoldingOverlay(); }
     this.warTimer -= dt;
     if (this.warTimer <= 0) { this.warTimer = 0.4; this.updateWarOverlay(); }
+    this.weddingTimer -= dt;
+    if (this.weddingTimer <= 0) { this.weddingTimer = 0.5; this.updateWeddingOverlay(); }
     this.syncEnvironment(dt);
     this.syncTiltShift();
   }
