@@ -27,10 +27,10 @@ function lerp3(out, a, b, t) { out.r = a.r + (b.r - a.r) * t; out.g = a.g + (b.g
 function rng32(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
 
 const SEASON_PALETTES = [
-  { day: 0xa9c6cd, dusk: 0x8a6b62, night: 0x1e3349, sunDay: 0xfff4d9, sunDusk: 0xffa56d, hemi: 0xb9d3e0, ground: 0x2b2818, fog: 0xb8d2d4, water: 0x4d858e, trees: [0x2d5339, 0x4f7a3f, 0x739b52] },
-  { day: 0x9fc4d4, dusk: 0x91604a, night: 0x192d45, sunDay: 0xfff0c2, sunDusk: 0xff9657, hemi: 0xb7d3e8, ground: 0x2e2916, fog: 0xacc9d6, water: 0x4b8192, trees: [0x396343, 0x456f38, 0x69934b] },
-  { day: 0xb8a888, dusk: 0x874f3d, night: 0x1d2a3d, sunDay: 0xffd39a, sunDusk: 0xff7f45, hemi: 0xc7c2b2, ground: 0x2c2113, fog: 0xb7a789, water: 0x506f72, trees: [0x6f6a35, 0xc48734, 0xd2a23c] },
-  { day: 0xa9bccc, dusk: 0x6d7789, night: 0x17283d, sunDay: 0xe4edff, sunDusk: 0xffc7a8, hemi: 0xc5d6e6, ground: 0x20232a, fog: 0xb3c4d4, water: 0x5d8596, trees: [0x344b45, 0x4a6659, 0x5c6d5e] },
+  { day: 0x5d7484, dusk: 0x3f4956, night: 0x0c1622, sunDay: 0xffe3b8, sunDusk: 0xff9a5e, hemi: 0x7f96ad, ground: 0x0f0e0c, fog: 0x4d5d6b, water: 0x24424c, trees: [0x11241a, 0x1b3324, 0x2a4730] },
+  { day: 0x627d8c, dusk: 0x45505c, night: 0x0d1724, sunDay: 0xffe8c2, sunDusk: 0xff8d55, hemi: 0x8197ad, ground: 0x11100d, fog: 0x4d6070, water: 0x264651, trees: [0x13281c, 0x1e3827, 0x2e4c33] },
+  { day: 0x6f7278, dusk: 0x51413c, night: 0x0d141f, sunDay: 0xf2c48f, sunDusk: 0xd2754a, hemi: 0x8a8d92, ground: 0x12100c, fog: 0x55585c, water: 0x2c4448, trees: [0x3a3220, 0x5c4524, 0x6f5327] },
+  { day: 0x738294, dusk: 0x3c4a5c, night: 0x0a1220, sunDay: 0xd9e6ff, sunDusk: 0xf0b28f, hemi: 0x8ea2ba, ground: 0x0c0e13, fog: 0x55657a, water: 0x2c4b58, trees: [0x152a28, 0x203d3a, 0x2c4a44] },
 ];
 
 // ---------------------------------------------------------------------------
@@ -330,12 +330,13 @@ export class AshenRenderer {
   initScene() {
     this.scene = new B.Scene(this.engine);
     this.scene.fogMode = B.Scene.FOGMODE_EXP2;
-    this.scene.fogColor = c3(0x1a2432);
-    this.scene.fogDensity = 0.012;
-    this.scene.ambientColor = new B.Color3(0.18, 0.2, 0.23);
-    this.scene.clearColor = new B.Color4(0.1, 0.14, 0.19, 1);
+    this.scene.fogColor = c3(0x28343f);
+    this.scene.fogDensity = 0.006;
+    this.scene.ambientColor = new B.Color3(0.07, 0.085, 0.105);
+    this.scene.clearColor = new B.Color4(0.05, 0.065, 0.085, 1);
     this.scene.skipPointerMovePicking = true;
     this.scene.autoClear = true;
+    this.makeEnvCube();
     this.camera = new B.FreeCamera('isoCamera', new B.Vector3(34, 43, 34), this.scene);
     this.camera.mode = B.Camera.ORTHOGRAPHIC_CAMERA;
     this.camera.minZ = 0.5;
@@ -343,6 +344,37 @@ export class AshenRenderer {
     this.camera.setTarget(new B.Vector3(0, 0.8, 0));
     this.scene.activeCamera = this.camera;
     this.setCameraFrustum();
+  }
+
+  makeEnvCube() {
+    // Tiny overcast cube map so PBR mud, puddles, water and blades pick up sky reflections
+    try {
+      if (!B.RawCubeTexture) return;
+      const size = 16;
+      const faces = [];
+      for (let f = 0; f < 6; f++) {
+        const data = new Uint8Array(size * size * 4);
+        for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+          const i = (y * size + x) * 4;
+          let r, g, b;
+          if (f === 2) { r = 96; g = 112; b = 128; }
+          else if (f === 3) { r = 22; g = 20; b = 17; }
+          else {
+            const t = y / (size - 1);
+            const hor = 1 - Math.min(1, Math.abs(t - 0.72) * 2.6);
+            r = 46 + hor * 40; g = 58 + hor * 40; b = 70 + hor * 40;
+            if (t > 0.78) { const k = (t - 0.78) / 0.22; r = r * (1 - k) + 24 * k; g = g * (1 - k) + 22 * k; b = b * (1 - k) + 19 * k; }
+          }
+          data[i] = r; data[i + 1] = g; data[i + 2] = b; data[i + 3] = 255;
+        }
+        faces.push(data);
+      }
+      const cube = new B.RawCubeTexture(this.scene, faces, size, B.Engine.TEXTUREFORMAT_RGBA, B.Engine.TEXTURETYPE_UNSIGNED_BYTE, true, false, B.Texture.TRILINEAR_SAMPLINGMODE);
+      cube.gammaSpace = true;
+      this.scene.environmentTexture = cube;
+      this.scene.environmentIntensity = 0.7;
+      this.envCube = cube;
+    } catch (e) { console.warn('[Ashen] env cube unavailable', e); }
   }
 
   setCameraFrustum() {
@@ -431,12 +463,12 @@ export class AshenRenderer {
     const M = this.mats = {};
     M.mud = this.pbr('mud', 0xffffff, 0.96, 0.02, { tex: { albedo: this.groundTex.albedo, normal: this.groundTex.normal, orm: this.groundTex.orm }, bumpLevel: 1.2, doubleSided: true });
     M.groundTex = this.groundTex;
-    M.wood = this.pbr('weatheredTimber', 0xffffff, 0.95, 0.02, { tex: { albedo: this.woodTex.albedo, normal: this.woodTex.normal, orm: this.woodTex.orm }, bumpLevel: 1.3 });
-    M.woodDark = this.pbr('darkTimber', 0x8f8375, 0.93, 0.02, { tex: { normal: this.woodTex.normal, orm: this.woodTex.orm }, bumpLevel: 1.2 });
-    M.roof = this.pbr('mossShingle', 0xffffff, 0.94, 0.02, { tex: { albedo: this.roofTex.albedo, normal: this.roofTex.normal, orm: this.roofTex.orm }, bumpLevel: 1.4 });
-    M.stone = this.pbr('wetStone', 0xffffff, 0.92, 0.02, { tex: { albedo: this.stoneTex.albedo, normal: this.stoneTex.normal, orm: this.stoneTex.orm }, bumpLevel: 1.25 });
-    M.stoneDark = this.pbr('darkStone', 0x8a857a, 0.94, 0.02, { tex: { albedo: this.stoneTex.albedo, normal: this.stoneTex.normal, orm: this.stoneTex.orm }, bumpLevel: 1.2 });
-    M.plaster = this.pbr('plaster', 0xb8a88c, 0.96, 0);
+    M.wood = this.pbr('weatheredTimber', 0xb7a38d, 0.95, 0.02, { tex: { albedo: this.woodTex.albedo, normal: this.woodTex.normal, orm: this.woodTex.orm }, bumpLevel: 1.45 });
+    M.woodDark = this.pbr('darkTimber', 0x53463a, 0.93, 0.02, { tex: { normal: this.woodTex.normal, orm: this.woodTex.orm }, bumpLevel: 1.2 });
+    M.roof = this.pbr('mossShingle', 0xaab39f, 0.94, 0.02, { tex: { albedo: this.roofTex.albedo, normal: this.roofTex.normal, orm: this.roofTex.orm }, bumpLevel: 1.5 });
+    M.stone = this.pbr('wetStone', 0x8d887e, 0.92, 0.02, { tex: { albedo: this.stoneTex.albedo, normal: this.stoneTex.normal, orm: this.stoneTex.orm }, bumpLevel: 1.25 });
+    M.stoneDark = this.pbr('darkStone', 0x625e57, 0.94, 0.02, { tex: { albedo: this.stoneTex.albedo, normal: this.stoneTex.normal, orm: this.stoneTex.orm }, bumpLevel: 1.2 });
+    M.plaster = this.pbr('plaster', 0x93866f, 0.96, 0);
     M.iron = this.pbr('iron', 0x7a7468, 0.48, 0.75);
     M.metal = this.pbr('steel', 0x9a9fa4, 0.3, 0.86);
     M.gold = this.pbr('gold', 0xd6ac4c, 0.28, 0.82, { emissive: 0x342406, emissiveIntensity: 0.5 });
@@ -449,25 +481,26 @@ export class AshenRenderer {
     M.hay = this.pbr('hay', 0x9c8648, 0.97, 0);
     M.skin = this.pbr('skin', 0xb99677, 0.82, 0);
     M.leather = this.pbr('leather', 0x4c3729, 0.94, 0);
-    M.fire = this.pbr('flame', 0xff9a3a, 0.5, 0, { emissive: 0xff7a1e, emissiveIntensity: 2.6 });
-    M.fireHot = this.pbr('flameHot', 0xffdc8a, 0.4, 0, { emissive: 0xffcf6a, emissiveIntensity: 3.4 });
-    M.ember = this.pbr('ember', 0xff7d26, 0.5, 0, { emissive: 0xff5a12, emissiveIntensity: 2.2 });
-    M.window = this.pbr('windowGlow', 0x3a2a1c, 0.55, 0.05, { emissive: 0xffb45c, emissiveIntensity: 0.5 });
+    M.fire = this.pbr('flame', 0xff9a3a, 0.5, 0, { emissive: 0xff7a1e, emissiveIntensity: 4.2 });
+    M.fireHot = this.pbr('flameHot', 0xffdc8a, 0.4, 0, { emissive: 0xffcf6a, emissiveIntensity: 5.4 });
+    M.ember = this.pbr('ember', 0xff7d26, 0.5, 0, { emissive: 0xff5a12, emissiveIntensity: 3.2 });
+    M.window = this.pbr('windowGlow', 0x2e2014, 0.55, 0.05, { emissive: 0xff9a3e, emissiveIntensity: 0.7 });
     M.rune = this.pbr('rune', 0x4bc8ba, 0.4, 0.1, { emissive: 0x33b9ac, emissiveIntensity: 2.2 });
     M.runeViolet = this.pbr('runeViolet', 0x7e5fd0, 0.4, 0.1, { emissive: 0x5a34c8, emissiveIntensity: 2.6 });
     M.monolith = this.pbr('monolith', 0x090b12, 0.28, 0.4, { emissive: 0x1c0a2e, emissiveIntensity: 0.5 });
-    M.water = this.pbr('riverWater', 0x345e66, 0.08, 0.18, { alpha: 0.86, doubleSided: true, albedoTexture: null, useAlphaFromAlbedo: false });
+    M.water = this.pbr('riverWater', 0x1c3a42, 0.06, 0.32, { alpha: 0.88, doubleSided: true, albedoTexture: null, useAlphaFromAlbedo: false });
     M.water.bumpTexture = this.waterRipple;
-    M.water.bumpTexture.level = 0.85;
+    M.water.bumpTexture.level = 0.95;
     M.water.backFaceCulling = false;
+    M.water.environmentIntensity = 1.4;
     M.puddle = new B.PBRMaterial('puddle', this.scene);
     M.puddle.albedoTexture = this.puddleTex;
     M.puddle.useAlphaFromAlbedoTexture = true;
     M.puddle.transparencyMode = B.PBRMaterial.PBRMATERIAL_ALPHABLEND;
-    M.puddle.albedoColor = new B.Color3(0.22, 0.27, 0.32);
-    M.puddle.metallic = 0.55; M.puddle.roughness = 0.05;
+    M.puddle.albedoColor = new B.Color3(0.08, 0.11, 0.14);
+    M.puddle.metallic = 0.88; M.puddle.roughness = 0.035;
     M.puddle.backFaceCulling = false;
-    M.puddle.environmentIntensity = 1.2;
+    M.puddle.environmentIntensity = 2.0;
 
     // Clan materials (cloth / body / banner)
     M.clan = {};
@@ -480,15 +513,15 @@ export class AshenRenderer {
         armor: this.pbr('armor_' + c.id, 0x8d9196, 0.42, 0.72),
       };
     }
-    M.treeTrunk = this.pbr('treeTrunk', 0x3c2c21, 0.95, 0, { tex: { normal: this.woodTex.normal }, bumpLevel: 1.2 });
-    M.treeDark = this.pbr('pineDark', 0x223a2c, 0.95, 0);
-    M.treeMid = this.pbr('pineMid', 0x2f4f38, 0.95, 0);
-    M.treeLight = this.pbr('pineLight', 0x44654a, 0.95, 0);
+    M.treeTrunk = this.pbr('treeTrunk', 0x2d2119, 0.95, 0, { tex: { normal: this.woodTex.normal }, bumpLevel: 1.2 });
+    M.treeDark = this.pbr('pineDark', 0x142519, 0.95, 0);
+    M.treeMid = this.pbr('pineMid', 0x1c3324, 0.95, 0);
+    M.treeLight = this.pbr('pineLight', 0x29452f, 0.95, 0);
     M.autumn = this.pbr('autumnLeaf', 0xa97432, 0.94, 0);
     M.snow = this.pbr('snow', 0xe4edf4, 0.86, 0);
     M.ox = this.pbr('ox', 0x6f4a31, 0.95, 0);
     M.boar = this.pbr('boar', 0x40352c, 0.97, 0);
-    M.berry = this.pbr('berryBush', 0x395a33, 0.95, 0);
+    M.berry = this.pbr('berryBush', 0x223b22, 0.95, 0);
     M.berryFruit = this.pbr('berryFruit', 0x8c2b39, 0.7, 0);
     M.marker = this.pbr('selectionRing', 0xf2c66c, 0.4, 0.3, { emissive: 0xd59a2e, emissiveIntensity: 1.6 });
     M.ring = new B.StandardMaterial('ringMat', this.scene);
@@ -513,21 +546,21 @@ export class AshenRenderer {
 
   initLights() {
     this.hemi = new B.HemisphericLight('ambient', new B.Vector3(0.2, 1, 0.1), this.scene);
-    this.hemi.intensity = 0.72;
-    this.hemi.diffuse = c3(0xa8c1d6);
-    this.hemi.groundColor = c3(0x241d14);
-    this.hemi.specular = c3(0x333333);
+    this.hemi.intensity = 0.34;
+    this.hemi.diffuse = c3(0x7f96ad);
+    this.hemi.groundColor = c3(0x0f0e0c);
+    this.hemi.specular = c3(0x222222);
 
     this.sun = new B.DirectionalLight('sun', new B.Vector3(-0.4, -1, -0.3), this.scene);
     this.sun.position = new B.Vector3(40, 62, 34);
-    this.sun.intensity = 2.6;
-    this.sun.diffuse = c3(0xfff0d2);
-    this.sun.specular = c3(0xfff2d8);
+    this.sun.intensity = 1.5;
+    this.sun.diffuse = c3(0xffe2b8);
+    this.sun.specular = c3(0xffe8c4);
 
     this.moon = new B.DirectionalLight('moon', new B.Vector3(0.4, -0.7, 0.4), this.scene);
-    this.moon.intensity = 0.2;
-    this.moon.diffuse = c3(0x7893c9);
-    this.moon.specular = c3(0x4a5f86);
+    this.moon.intensity = 0.15;
+    this.moon.diffuse = c3(0x6f8cc4);
+    this.moon.specular = c3(0x3d5075);
 
     // Cascaded Shadow Maps for crisp soft shadows across the diorama
     this.csm = null;
@@ -558,7 +591,7 @@ export class AshenRenderer {
       l.diffuse = c3(0xff8c3f);
       l.specular = c3(0xffa050);
       l.intensity = 0;
-      l.range = 11;
+      l.range = 17;
       this.fireLights.push(l);
     }
     this.fireLightTimer = 0;
@@ -607,17 +640,17 @@ export class AshenRenderer {
       const nn = fbm(x * 0.16 + 13.4, z * 0.16 + 7.2);
       let r, g, b;
       if (slope > 0.3) {
-        const kk = clamp01((slope - 0.3) / 0.45), base = 0.72 + nn * 0.28;
-        r = (0.46 + kk * 0.22) * base; g = (0.44 + kk * 0.2) * base; b = (0.39 + kk * 0.17) * base;
+        const kk = clamp01((slope - 0.3) / 0.45), base = 0.62 + nn * 0.26;
+        r = (0.3 + kk * 0.16) * base; g = (0.29 + kk * 0.15) * base; b = (0.25 + kk * 0.13) * base;
       } else {
-        const lush = 0.68 + nn * 0.18;
-        r = 0.3 + lush * 0.26; g = 0.36 + lush * 0.24; b = 0.2 + lush * 0.13;
-        if (hf < 0.16) { const kk = 1 - hf / 0.16; r += kk * 0.05; g += kk * 0.045; b += kk * 0.025; }
+        const lush = 0.62 + nn * 0.2;
+        r = 0.12 + lush * 0.13; g = 0.165 + lush * 0.15; b = 0.075 + lush * 0.07;
+        if (hf < 0.16) { const kk = 1 - hf / 0.16; r += kk * 0.045; g += kk * 0.032; b += kk * 0.016; }
       }
       const bank = clamp01(1 - Math.abs(h - (WATER_Y + 0.1)) / 0.55);
-      const silt = Math.max(nearRiver * 0.45, bank * 0.8);
-      if (silt > 0.02) { r = r * (1 - silt) + 0.34 * silt; g = g * (1 - silt) + 0.29 * silt; b = b * (1 - silt) + 0.21 * silt; }
-      const shade = 0.92 + nn * 0.15;
+      const silt = Math.max(nearRiver * 0.5, bank * 0.85);
+      if (silt > 0.02) { r = r * (1 - silt) + 0.21 * silt; g = g * (1 - silt) + 0.155 * silt; b = b * (1 - silt) + 0.105 * silt; }
+      const shade = 0.78 + nn * 0.34;
       baseColors[k3] = r * shade; baseColors[k3 + 1] = g * shade; baseColors[k3 + 2] = b * shade;
       const k4 = (j * n + i) * 4;
       colors[k4] = baseColors[k3]; colors[k4 + 1] = baseColors[k3 + 1]; colors[k4 + 2] = baseColors[k3 + 2]; colors[k4 + 3] = 1;
@@ -691,18 +724,18 @@ export class AshenRenderer {
     const centers = CLAN_DEFS.filter(c => !c.hidden).map(c => c.center);
     const mats = [this.mats.puddle];
     this.puddles = [];
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < 68; i++) {
       let x, z;
-      if (i < centers.length * 8) {
+      if (i < centers.length * 14) {
         const c = centers[i % centers.length];
-        const a = rnd() * Math.PI * 2, rad = 3 + rnd() * 16;
+        const a = rnd() * Math.PI * 2, rad = 3 + rnd() * 20;
         x = c[0] + Math.cos(a) * rad; z = c[1] + Math.sin(a) * rad;
       } else {
         const a = rnd() * Math.PI * 2, rad = 8 + rnd() * (WORLD_LIMIT - 16);
         x = Math.cos(a) * rad; z = Math.sin(a) * rad;
       }
       if (heightAt(x, z) < WATER_Y + 0.05) continue;
-      const w = 1.6 + rnd() * 3.6, d = 1.2 + rnd() * 2.8;
+      const w = 2.4 + rnd() * 5.2, d = 1.8 + rnd() * 3.8;
       const p = B.MeshBuilder.CreateGround('puddle' + i, { width: w, height: d, subdivisions: 1 }, this.scene);
       p.position.set(x, groundHeight(x, z) + 0.045, z);
       p.rotation.y = rnd() * Math.PI;
@@ -821,8 +854,19 @@ export class AshenRenderer {
     const chimneyTop = new B.Vector3(x + Math.cos(ry) * width * 0.22, gy + 0.5 + wallH + 3.0, z - Math.sin(ry) * depth * 0.16);
     this.addSmokeEmitter(chimneyTop, 1.25, 'chimney');
     this.addSmokeEmitter(lp, 0.4, 'hearth');
-    // fire glow record (used for nearest-light assignment)
-    this.fires.push({ x: x + Math.cos(ry) * width * 0.1, y: gy + 1.9, z: z - Math.sin(ry) * depth * 0.05, scale: 1.5, kind: 'house' });
+    // Hearth bonfire before the hall: the warm heart of the settlement, as in the reference art
+    const hz = depth / 2 + 3.4;
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2;
+      this.addCyl(root, this.mats.stoneDark, 0.46, 0.6, 0.32, Math.cos(a) * 0.72, 0.16, hz + Math.sin(a) * 0.72, 6, a);
+    }
+    const hFlame = this.addCyl(root, this.mats.fire, 0.03, 0.86, 1.35, 0, 0.72, hz, 5);
+    this.addCyl(root, this.mats.fireHot, 0.02, 0.46, 0.85, 0, 0.6, hz, 5);
+    this.addCyl(root, this.mats.ember, 0.78, 1.2, 0.18, 0, 0.1, hz, 7);
+    const hWX = x + Math.sin(ry) * hz, hWZ = z + Math.cos(ry) * hz;
+    this.addSmokeEmitter(new B.Vector3(hWX, gy + 1.25, hWZ), 1.1, 'campfire');
+    const houseFireId = 9000 + (clanId === 'red' ? 1 : clanId === 'ash' ? 2 : 3);
+    this.fires.push({ x: hWX, y: gy + 0.8, z: hWZ, scale: 1.7, kind: 'house', flame: hFlame, viewId: houseFireId });
     return root;
   }
 
@@ -864,15 +908,30 @@ export class AshenRenderer {
       grain: res.filter(r => r.kind === 'grain'),
     };
     this.resGroups = groups;
-    const trunk = makeInstanced('treeTrunk', () => B.MeshBuilder.CreateCylinder('trunk', { diameterTop: 0.2, diameterBottom: 0.42, height: 2.4, tessellation: 6 }, this.scene), this.mats.treeTrunk, Math.max(1, groups.tree.length));
-    const layer1 = makeInstanced('pine1', () => B.MeshBuilder.CreateCylinder('pine1', { diameterTop: 0.05, diameterBottom: 2.8, height: 3.2, tessellation: 7 }, this.scene), this.mats.treeDark, Math.max(1, groups.tree.length));
-    const layer2 = makeInstanced('pine2', () => B.MeshBuilder.CreateCylinder('pine2', { diameterTop: 0.04, diameterBottom: 2.1, height: 2.6, tessellation: 7 }, this.scene), this.mats.treeMid, Math.max(1, groups.tree.length));
-    const layer3 = makeInstanced('pine3', () => B.MeshBuilder.CreateCylinder('pine3', { diameterTop: 0.01, diameterBottom: 1.3, height: 2.0, tessellation: 6 }, this.scene), this.mats.treeLight, Math.max(1, groups.tree.length));
-    this.treeInstances = { trunk, layers: [layer1, layer2, layer3], matrices: { trunk: new Float32Array(Math.max(1, groups.tree.length) * 16), layers: [new Float32Array(Math.max(1, groups.tree.length) * 16), new Float32Array(Math.max(1, groups.tree.length) * 16), new Float32Array(Math.max(1, groups.tree.length) * 16)] } };
+    // Dense dark pine belt framing the settlement heartlands (thin instances, almost free)
+    this.decorTrees = [];
+    {
+      const dr = rng32(0x51ed9021);
+      const centers = CLAN_DEFS.filter(c => !c.hidden).map(c => c.center);
+      for (let i = 0; i < 360; i++) {
+        const a = dr() * Math.PI * 2, rad = 24 + dr() * (WORLD_LIMIT * 0.99 - 24);
+        const dx = Math.cos(a) * rad, dz = Math.sin(a) * rad;
+        const dh = heightAt(dx, dz);
+        if (dh < 0.34 || dh < WATER_Y + 0.08) continue;
+        if (Math.abs(dx - riverX(dz)) < 4.4) continue;
+        if (centers.some(c => Math.hypot(c[0] - dx, c[1] - dz) < 17)) continue;
+        this.decorTrees.push({ x: dx, y: groundHeight(dx, dz), z: dz, scale: 1.02 + dr() * 0.95 });
+      }
+    }
+    const treeCap = Math.max(1, groups.tree.length + this.decorTrees.length);
+    const trunk = makeInstanced('treeTrunk', () => B.MeshBuilder.CreateCylinder('trunk', { diameterTop: 0.2, diameterBottom: 0.42, height: 2.4, tessellation: 6 }, this.scene), this.mats.treeTrunk, treeCap);
+    const layer1 = makeInstanced('pine1', () => B.MeshBuilder.CreateCylinder('pine1', { diameterTop: 0.05, diameterBottom: 2.8, height: 3.2, tessellation: 7 }, this.scene), this.mats.treeDark, treeCap);
+    const layer2 = makeInstanced('pine2', () => B.MeshBuilder.CreateCylinder('pine2', { diameterTop: 0.04, diameterBottom: 2.1, height: 2.6, tessellation: 7 }, this.scene), this.mats.treeMid, treeCap);
+    const layer3 = makeInstanced('pine3', () => B.MeshBuilder.CreateCylinder('pine3', { diameterTop: 0.01, diameterBottom: 1.3, height: 2.0, tessellation: 6 }, this.scene), this.mats.treeLight, treeCap);
+    this.treeInstances = { trunk, layers: [layer1, layer2, layer3], matrices: { trunk: new Float32Array(treeCap * 16), layers: [new Float32Array(treeCap * 16), new Float32Array(treeCap * 16), new Float32Array(treeCap * 16)] } };
     // Enable base meshes with thin instance buffers
     trunk.setEnabled(true);
-    // Thin-instance base meshes should not render themselves at origin: hide their own mesh via zero-scale matrix count handled by visibility
-    for (const m of [trunk, layer1, layer2, layer3]) { m.visibility = 1; m.thinInstanceCount = groups.tree.length; if (this.csm) this.csm.addShadowCaster(m); else if (this.fallbackShadow) this.fallbackShadow.addShadowCaster(m); }
+    for (const m of [trunk, layer1, layer2, layer3]) { m.visibility = 1; m.thinInstanceCount = groups.tree.length + this.decorTrees.length; if (this.csm) this.csm.addShadowCaster(m); else if (this.fallbackShadow) this.fallbackShadow.addShadowCaster(m); }
 
     const stoneBase = makeInstanced('stoneBase', () => B.MeshBuilder.CreatePolyhedron('rock', { type: 1, size: 0.62 }, this.scene), this.mats.stone, Math.max(1, groups.stone.length));
     const ironBase = makeInstanced('ironBase', () => B.MeshBuilder.CreatePolyhedron('ore', { type: 2, size: 0.5 }, this.scene), this.mats.iron, Math.max(1, groups.iron.length));
@@ -892,22 +951,32 @@ export class AshenRenderer {
     const scale = new B.Vector3(), pos = new B.Vector3();
     const yAxis = new B.Vector3(0, 1, 0);
     const trees = g.tree, ti = this.treeInstances;
-    for (let i = 0; i < trees.length; i++) {
-      const n = trees[i], alive = n.alive;
-      const frac = alive ? clamp(n.amount / n.max, 0.35, 1) : 0.2;
-      const s = (n.scale || 1) * (alive ? 0.8 + frac * 0.35 : 0.62);
-      const hgt = alive ? 0.62 + frac * 0.5 : 0.3;
-      B.Matrix.ComposeToRef(scale.set(s, s * hgt, s), q, pos.set(n.x, alive ? n.y : n.y - 1.2, n.z), m);
+    const decor = this.decorTrees || [];
+    const totalTrees = trees.length + decor.length;
+    for (let i = 0; i < totalTrees; i++) {
+      let tx, ty, tz, s, hgt;
+      if (i < trees.length) {
+        const n = trees[i], alive = n.alive;
+        const frac = alive ? clamp(n.amount / n.max, 0.35, 1) : 0.2;
+        s = (n.scale || 1) * (alive ? 1.3 + frac * 0.55 : 0.95);
+        hgt = alive ? 0.78 + frac * 0.45 : 0.35;
+        tx = n.x; ty = alive ? n.y : n.y - 1.2; tz = n.z;
+      } else {
+        const d = decor[i - trees.length];
+        s = d.scale; hgt = 1.08; tx = d.x; ty = d.y; tz = d.z;
+      }
+      B.Matrix.ComposeToRef(scale.set(s, s * hgt, s), q, pos.set(tx, ty, tz), m);
       m.copyToArray(ti.matrices.trunk, i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.98, s * hgt * 1.05, s * 0.98), q, pos.set(n.x, n.y + 1.6 * s * hgt, n.z), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.98, s * hgt * 1.05, s * 0.98), q, pos.set(tx, ty + 1.6 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[0], i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.82, s * hgt * 0.95, s * 0.82), q, pos.set(n.x, n.y + 2.75 * s * hgt, n.z), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.82, s * hgt * 0.95, s * 0.82), q, pos.set(tx, ty + 2.75 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[1], i * 16);
-      B.Matrix.ComposeToRef(scale.set(s * 0.6, s * hgt * 0.85, s * 0.6), q, pos.set(n.x, n.y + 3.85 * s * hgt, n.z), m);
+      B.Matrix.ComposeToRef(scale.set(s * 0.6, s * hgt * 0.85, s * 0.6), q, pos.set(tx, ty + 3.85 * s * hgt, tz), m);
       m.copyToArray(ti.matrices.layers[2], i * 16);
     }
     ti.trunk.thinInstanceSetBuffer('matrix', ti.matrices.trunk, 16, false);
-    for (let l = 0; l < 3; l++) ti.layers[l].thinInstanceSetBuffer('matrix', ti.matrices.layers[l], 16, false);
+    ti.trunk.thinInstanceCount = totalTrees;
+    for (let l = 0; l < 3; l++) { ti.layers[l].thinInstanceSetBuffer('matrix', ti.matrices.layers[l], 16, false); ti.layers[l].thinInstanceCount = totalTrees; }
     const fillSimple = (kind, base, yOff, sizeFn) => {
       const list = g[kind];
       if (!list || !base || !list.length) return;
@@ -1153,19 +1222,19 @@ export class AshenRenderer {
       dp.imageProcessingEnabled = true;
       dp.imageProcessing.toneMappingEnabled = true;
       dp.imageProcessing.toneMappingType = B.ImageProcessingConfiguration.TONEMAPPING_ACES;
-      dp.imageProcessing.exposure = 1.08;
-      dp.imageProcessing.contrast = 1.16;
+      dp.imageProcessing.exposure = 0.92;
+      dp.imageProcessing.contrast = 1.32;
       dp.bloomEnabled = true;
-      dp.bloomThreshold = 0.72;
-      dp.bloomWeight = 0.34;
-      dp.bloomKernel = 32;
+      dp.bloomThreshold = 0.82;
+      dp.bloomWeight = 0.5;
+      dp.bloomKernel = 48;
       dp.bloomScale = 0.5;
       this.pipeline = dp;
     } catch (e) { console.warn('[Ashen] DefaultRenderingPipeline unavailable', e); }
 
     try {
-      const glow = new B.GlowLayer('hearthGlow', this.scene, { mainTextureFixedSize: this.mobile ? 128 : 256, blurKernelSize: 32 });
-      glow.intensity = 0.5;
+      const glow = new B.GlowLayer('hearthGlow', this.scene, { mainTextureFixedSize: this.mobile ? 128 : 256, blurKernelSize: 48 });
+      glow.intensity = 0.85;
       this.glow = glow;
     } catch (_) { }
 
@@ -1235,9 +1304,9 @@ export class AshenRenderer {
       return view;
     }
     const addFire = (fx, fy, fz, scale = 1) => {
-      const flame = this.addCyl(root, M.fire, 0.02, 0.55 * scale, 0.85 * scale, fx, fy + 0.42 * scale, fz, 5);
-      this.addCyl(root, M.fireHot, 0.01, 0.3 * scale, 0.55 * scale, fx, fy + 0.36 * scale, fz, 5);
-      const em = this.addCyl(root, M.ember, 0.5 * scale, 0.8 * scale, 0.16, fx, fy + 0.08, fz, 7);
+      const flame = this.addCyl(root, M.fire, 0.03, 0.78 * scale, 1.25 * scale, fx, fy + 0.62 * scale, fz, 5);
+      this.addCyl(root, M.fireHot, 0.02, 0.42 * scale, 0.8 * scale, fx, fy + 0.52 * scale, fz, 5);
+      const em = this.addCyl(root, M.ember, 0.7 * scale, 1.1 * scale, 0.18, fx, fy + 0.09, fz, 7);
       view.fire = { flame, em, x: st.x + fx, y: gy + fy + 0.5, z: st.z + fz, scale, viewId: st.id };
       this.fires.push(view.fire);
       view.smoke = this.addSmokeEmitter(new B.Vector3(st.x + fx, gy + fy + 0.9 * scale, st.z + fz), scale, 'campfire');
@@ -1855,7 +1924,7 @@ export class AshenRenderer {
     if (env.rain > 0.1) fogC.scaleInPlace(1 - env.rain * 0.18);
     if (env.snowCover > 0.05) lerp3(fogC, fogC, c3(0xdfe9f2), Math.min(0.6, env.snowCover * 0.7));
     this.scene.fogColor.copyFrom(fogC);
-    this.scene.fogDensity = 0.008 + (env.rain || 0) * 0.008 + (env.snow || 0) * 0.006 + (env.snowCover > 0.3 ? 0.004 : 0) + night * 0.002 + (env.seasonIndex === 2 ? 0.003 : 0);
+    this.scene.fogDensity = 0.005 + (env.rain || 0) * 0.006 + (env.snow || 0) * 0.004 + (env.snowCover > 0.3 ? 0.002 : 0) + night * 0.0015 + (env.seasonIndex === 2 ? 0.002 : 0);
 
     // Sun arc & colour
     const hour = env.hour != null ? env.hour : 12;
@@ -1868,22 +1937,23 @@ export class AshenRenderer {
     const sunDay = c3(pal.sunDay), sunDusk = c3(pal.sunDusk);
     const warm = clamp01(1 - Math.abs(day * 2 - 0.35));
     lerp3(this.sun.diffuse, sunDay, sunDusk, warm * 0.22);
-    this.sun.intensity = Math.max(0.05, day * 2.9 + 0.35 - ((env.rain || 0) + (env.snow || 0)) * 0.35) * (0.75 + (1 - (env.snowCover || 0)) * 0.25);
-    this.hemi.intensity = 0.5 + day * 0.38 + (env.snowCover > 0.2 ? 0.1 : 0) + (env.rain > 0.2 ? 0.08 : 0);
+    this.sun.intensity = Math.max(0.04, day * 1.95 + 0.12 - ((env.rain || 0) + (env.snow || 0)) * 0.28) * (0.82 + (1 - (env.snowCover || 0)) * 0.18);
+    this.hemi.intensity = 0.24 + day * 0.22 + (env.snowCover > 0.2 ? 0.06 : 0) + (env.rain > 0.2 ? 0.05 : 0);
     this.hemi.diffuse.copyFrom(c3(pal.hemi));
-    this.moon.intensity = 0.72 * night + (env.winter ? 0.06 : 0);
+    if (this.hemi.groundColor) this.hemi.groundColor.copyFrom(c3(pal.ground));
+    this.moon.intensity = 0.38 * night + (env.winter ? 0.04 : 0);
     this.moon.direction = new B.Vector3(-0.35, -0.7, -0.45);
 
     // Wet PBR: slick mud, soaked stone and rain-darkened timber
-    const slick = clamp01((env.rain || 0) * 0.85 + (env.mud || 0) * 0.6 + (env.seasonIndex === 0 ? 0.1 : 0));
+    const slick = clamp01(0.16 + (env.rain || 0) * 0.85 + (env.mud || 0) * 0.6 + (env.seasonIndex === 0 ? 0.08 : 0));
     this.mats.mud.roughness = clamp(1.0 - slick * 0.46 - (env.snowCover || 0) * 0.16, 0.4, 1.0);
     this.mats.stone.roughness = clamp(1.0 - slick * 0.42, 0.34, 1.0);
     this.mats.stoneDark.roughness = clamp(1.0 - slick * 0.42, 0.34, 1.0);
     this.mats.wood.roughness = clamp(1.0 - slick * 0.26, 0.5, 1.0);
     this.mats.woodDark.roughness = clamp(0.95 - slick * 0.24, 0.5, 1.0);
     this.mats.roof.roughness = clamp(1.0 - slick * 0.2, 0.55, 1.0);
-    this.mats.puddle.alpha = clamp01(0.55 + slick * 0.45);
-    this.mats.puddle.roughness = 0.035 + (1 - slick) * 0.02;
+    this.mats.puddle.alpha = clamp01(0.7 + slick * 0.3);
+    this.mats.puddle.roughness = 0.028 + (1 - slick) * 0.02;
     this.mats.mud.albedoColor.set(slick > 0.3 ? 0.8 : 1, slick > 0.3 ? 0.84 : 1, slick > 0.3 ? 0.88 : 1);
     const wetTexShift = 1 - slick * 0.2;
     this.mats.mud.albedoColor.set(wetTexShift, wetTexShift * 1.01, wetTexShift * 1.02);
@@ -1907,16 +1977,16 @@ export class AshenRenderer {
     }
     this.mats.window.emissiveIntensity = 0.3 + night * 3.2 + ((env.rain || 0) + (env.snow || 0)) * 0.5;
     if (this.pipeline) {
-      this.pipeline.imageProcessing.exposure = 1.02 + day * 0.14 + (env.snowCover > 0.2 ? 0.06 : 0) + night * 0.05;
-      this.pipeline.bloomWeight = 0.26 + night * 0.18;
+      this.pipeline.imageProcessing.exposure = 0.9 + day * 0.09 + (env.snowCover > 0.2 ? 0.04 : 0) + night * 0.03;
+      this.pipeline.bloomWeight = 0.42 + night * 0.22;
     }
-    if (this.glow) this.glow.intensity = 0.35 + night * 0.35;
+    if (this.glow) this.glow.intensity = 0.7 + night * 0.45;
     if (this.csm) this.csm.shadowMaxZ = clamp(110 / Math.max(0.55, this.zoom), 90, 180);
 
     // mist planes and weather emitters follow the diorama focus
     const tx = this.target.x, tz = this.target.z;
     const dawn = hour >= 4 && hour < 9 ? 0.09 : (hour >= 18 && hour < 22 ? 0.07 : 0);
-    const mistStrength = clamp(0.05 + (env.rain || 0) * 0.14 + (env.snow || 0) * 0.09 + night * 0.07 + dawn + (seasonIdx === 2 ? 0.07 : 0), 0.03, 0.3);
+    const mistStrength = clamp(0.03 + (env.rain || 0) * 0.09 + (env.snow || 0) * 0.055 + night * 0.045 + dawn * 0.35 + (seasonIdx === 2 ? 0.04 : 0), 0.02, 0.15);
     const gy = groundHeight(tx, tz);
     for (const M of this.mistPlanes || []) {
       const tex = M.tex;
@@ -1924,8 +1994,8 @@ export class AshenRenderer {
       tex.vOffset = (tex.vOffset + dt * M.scroll * 0.35) % 1;
       M.plane.position.set(tx + Math.sin(this.clock * 0.04 + M.phase) * 0.5, gy + M.height, tz + Math.cos(this.clock * 0.04 + M.phase) * 0.5);
       M.mat.alpha = mistStrength * (0.8 + 0.2 * Math.sin(this.clock * 0.1 + M.phase));
-      M.mat.diffuseColor.copyFrom(this.scene.fogColor).scaleInPlace(0.8);
-      M.mat.emissiveColor.copyFrom(this.scene.fogColor).scaleInPlace(0.35);
+      M.mat.diffuseColor.copyFrom(this.scene.fogColor).scaleInPlace(0.9);
+      M.mat.emissiveColor.copyFrom(this.scene.fogColor).scaleInPlace(0.22);
       M.plane.visibility = M.mat.alpha > 0.01 ? 1 : 0;
     }
     if (this.rainSystem) {
@@ -1967,16 +2037,16 @@ export class AshenRenderer {
       const sorted = this.fires.filter(f => f.x != null).map(f => ({ f, d: Math.hypot(f.x - tx, f.z - tz) })).sort((a, b) => a.d - b.d);
       for (let i = 0; i < this.fireLights.length; i++) {
         const l = this.fireLights[i];
-        if (i < sorted.length && sorted[i].d < 70) {
+        if (i < sorted.length && sorted[i].d < 78) {
           const f = sorted[i].f;
-          l.position.set(f.x, f.y + 4.5, f.z);
-          l.intensity = 1.25 * (f.scale || 1);
-        } else l.intensity = 0;
+          l.position.set(f.x, f.y + 0.5, f.z);
+          l._base = 2.6 * (f.scale || 1);
+        } else l._base = 0;
       }
     }
     for (const l of this.fireLights) {
-      const base = l.intensity > 0.01 ? 1.25 : 0;
-      l.intensity = base * (0.82 + 0.18 * Math.sin(this.clock * 11 + l.position.x));
+      if (l._base) l.intensity = l._base * (0.78 + 0.22 * Math.sin(this.clock * 11 + l.position.x));
+      else l.intensity = 0;
     }
   }
 
