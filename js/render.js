@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {
-  heightAt, groundHeight, riverX, WATER_Y, WORLD_RADIUS, CLAN_DEFS, STRUCTURES,
+  heightAt, groundHeight, riverX, WATER_Y, WORLD_RADIUS, WORLD_LIMIT, CLAN_DEFS, STRUCTURES,
   SEASONS, ERA_NAMES, BRAIN_IN, BRAIN_HID, BRAIN_OUT, BRAIN_INPUTS, BRAIN_OUTPUTS,
   ROYAL_BUILDINGS, ROYAL_UNITS, FESTIVAL_LAYOUT,
+  NEUTRAL_CENTER, NEUTRAL_BUFFER_RADIUS, RIVER_CROSSING, FRONTIER_MARKET_POS, NEUTRAL_STONE_CIRCLE_POS, NORTHERN_CRAGS,
 } from './sim.js';
 
 // ---------------------------------------------------------------------------
@@ -226,9 +227,20 @@ export class AshenRenderer {
     this.emberSystem = null;
     this.sparkSystem = null;
     this.mistSystem = null;
+    this.riverFog = null;
+    this.hearthEmberSystem = null;
+    this.atmosphereTime = 0;
     this.particleTime = 0;
     this.gradeEl = null;
     this.seasonKey = '';
+    this.aoEnabled = true;
+    this.aoTarget = null;
+    this.aoTargetScale = window.innerWidth < 760 ? 0.42 : 0.55;
+    this.aoTargetSize = { w: 1, h: 1 };
+    this.aoQuadScene = null;
+    this.aoQuadCamera = null;
+    this.aoQuadMat = null;
+    this.aoDepthMat = null;
     this.camYaw = Math.PI / 4;
     this.camYawGoal = Math.PI / 4;
     this.camElev = 0.73;
@@ -236,12 +248,13 @@ export class AshenRenderer {
     this.orbitActive = false;
     this.orbitSpeed = 0;
     this.presetIndex = 0;
+    this.defaultZoom = window.innerWidth < 760 ? 0.5 : 0.72;
     this.viewPresets = [
-      { name: 'Valley Overlook', x: 0, z: -1.5, zoom: window.innerWidth < 760 ? 0.98 : 1.42, yaw: Math.PI / 4, elev: 0.73, orbit: 0.055 },
-      { name: 'Riverbend', x: -7, z: 2, zoom: 1.45, yaw: Math.PI * 0.77, elev: 0.62, orbit: -0.045 },
-      { name: 'Cragfoot', x: 20, z: -16, zoom: 1.62, yaw: Math.PI * 0.19, elev: 0.67, orbit: 0.05 },
-      { name: 'Hearthsides', x: 0, z: 7, zoom: 1.72, yaw: Math.PI * 0.55, elev: 0.58, orbit: -0.055 },
-      { name: 'Crown Hill', x: 0, z: -10, zoom: 1.18, yaw: Math.PI * 0.28, elev: 0.86, orbit: 0.04 },
+      { name: 'Valley Overlook', x: 0, z: 0, zoom: window.innerWidth < 760 ? 0.5 : 0.72, yaw: Math.PI / 4, elev: 0.73, orbit: 0.045 },
+      { name: 'Frontier Crossing', x: RIVER_CROSSING.x, z: 0, zoom: window.innerWidth < 760 ? 0.85 : 1.05, yaw: Math.PI * 0.72, elev: 0.64, orbit: -0.04 },
+      { name: 'Northern Crags', x: NORTHERN_CRAGS.x, z: NORTHERN_CRAGS.z, zoom: 0.78, yaw: Math.PI * 0.2, elev: 0.68, orbit: 0.04 },
+      { name: 'South-West Plains', x: -58, z: 46, zoom: 0.82, yaw: Math.PI * 0.52, elev: 0.62, orbit: -0.045 },
+      { name: 'Eastern Timber', x: 64, z: 10, zoom: 0.8, yaw: Math.PI * 0.11, elev: 0.68, orbit: 0.045 },
     ];
     this.selected = null;
     this.selectionIds = new Set();
@@ -253,9 +266,9 @@ export class AshenRenderer {
     this.followId = null;
     this.clock = 0;
     this.lastTime = performance.now();
-    this.zoom = window.innerWidth < 760 ? 0.98 : 1.42;
-    this.target = new THREE.Vector3(0, 0, -1.5);
-    this.targetGoal = new THREE.Vector3(0, 0, -1.5);
+    this.zoom = this.defaultZoom;
+    this.target = new THREE.Vector3(0, 0, 0);
+    this.targetGoal = new THREE.Vector3(0, 0, 0);
     this.zoomGoal = this.zoom;
     this.pointers = new Map();
     this.gestureMoved = false;
@@ -276,10 +289,12 @@ export class AshenRenderer {
     this.buildRunestones();
     this.initWeather();
     this.initMist();
+    this.initAtmosphereEmitters();
     this.initLights();
     this.initDomPlaceholders();
     this.initParticles();
     this.initRealmOverlay();
+    this.initAO();
     this.bindControls();
     this.sync(0.016, true);
   }
@@ -321,6 +336,8 @@ export class AshenRenderer {
 
   initTextures() {
     this.groundTex = makePBRGround(window.innerWidth < 760 ? 192 : 256);
+    const groundRepeat = Math.max(10, Math.round(10 * WORLD_RADIUS / 45));
+    for (const t of [this.groundTex.map, this.groundTex.normal, this.groundTex.rough]) t.repeat.set(groundRepeat, groundRepeat);
     this.woodTex = makeWoodTextures();
     this.thatchTex = makeThatchTextures();
     this.stoneTex = makeStoneTextures();
@@ -512,8 +529,9 @@ export class AshenRenderer {
   // ---------------------------------------------------------------------------
 
   buildTerrain() {
-    const seg = window.innerWidth < 760 ? 80 : 108;
-    const geo = new THREE.PlaneGeometry(116, 116, seg, seg);
+    const terrainSize = 2 * WORLD_RADIUS * 1.3;
+    const seg = window.innerWidth < 760 ? 128 : 176;
+    const geo = new THREE.PlaneGeometry(terrainSize, terrainSize, seg, seg);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -593,11 +611,13 @@ export class AshenRenderer {
     const positions = [];
     let seed = 1;
     const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    // outer valley wall: broken cliffs in a wide ring
-    const ringN = window.innerWidth < 760 ? 88 : 126;
+    // outer valley wall: broken cliffs in a wide ring at the expanded map rim
+    const ringN = window.innerWidth < 760 ? 120 : 184;
+    const ringBase = WORLD_RADIUS * 1.03;
+    const ringSpan = WORLD_RADIUS * 0.18;
     for (let i = 0; i < ringN; i++) {
       const a = (i / ringN) * Math.PI * 2 + (rnd() - 0.5) * 0.08;
-      const rad = 47.2 + rnd() * 7.6;
+      const rad = ringBase + rnd() * ringSpan;
       const x = Math.cos(a) * rad, z = Math.sin(a) * rad;
       if (isWaterAt(x, z)) continue;
       const baseY = heightAt(x, z) - 0.3;
@@ -611,11 +631,11 @@ export class AshenRenderer {
       // capstone
       positions.push({ x: x + (rnd() - 0.5) * 0.8, y: top - 0.15 * s, z: z + (rnd() - 0.5) * 0.8, sx: s * (0.55 + rnd() * 0.2), sy: s * (0.5 + rnd() * 0.18), sz: s * (0.52 + rnd() * 0.2), rot: rot + rnd() * 1.6, layer: 2 });
     }
-    // northern crag outcrops
+    // northern crag outcrops around the northern heartland
     const crags = [];
-    for (let i = 0; i < 72; i++) {
-      const a = rnd() * Math.PI * 2, rad = Math.sqrt(rnd()) * 13;
-      const x = 25 + Math.cos(a) * rad, z = -24 + Math.sin(a) * rad;
+    for (let i = 0; i < 130; i++) {
+      const a = rnd() * Math.PI * 2, rad = Math.sqrt(rnd()) * 29;
+      const x = NORTHERN_CRAGS.x + Math.cos(a) * rad, z = NORTHERN_CRAGS.z + Math.sin(a) * rad;
       const h = heightAt(x, z);
       if (h < 0.75 || isWaterAt(x, z)) continue;
       crags.push({ x, z, h });
@@ -651,7 +671,7 @@ export class AshenRenderer {
       this.cliffMeshes.push(mesh);
     }
     // scattered cliff-shard rubble on the steep crag slopes
-    const rubbleN = window.innerWidth < 760 ? 38 : 58;
+    const rubbleN = window.innerWidth < 760 ? 62 : 96;
     const rubbleGeo = new THREE.DodecahedronGeometry(0.52, 0);
     const rubble = new THREE.InstancedMesh(rubbleGeo, this.mats.cliffB, rubbleN);
     for (let i = 0; i < rubbleN; i++) {
@@ -675,12 +695,17 @@ export class AshenRenderer {
     tuftGeo.translate(0, 0.26, 0);
     const mat = new THREE.MeshStandardMaterial({ color: 0x5f7c42, roughness: 0.98, flatShading: true });
     this.tuftMat = mat;
-    const n = window.innerWidth < 760 ? 160 : 240;
+    const n = window.innerWidth < 760 ? 280 : 440;
     const mesh = new THREE.InstancedMesh(tuftGeo, mat, n);
     const dummy = new THREE.Object3D();
     let seed = 4471;
     const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    const clusters = [[-14, 6], [10, 7], [0, -8], [-26, 4], [22, 14], [-8, 24], [12, -18], [26, -6], [-18, -10], [4, 16], [-30, -14], [18, 24]];
+    const clusters = [
+      [-58, 46], [64, 10], [6, -64], [-6, 0], [7, 3], [-26, 7],
+      [-40, 34], [-72, 28], [48, 20], [80, 22], [14, -50], [22, -80],
+      [-28, 60], [-74, 60], [44, -8], [76, -28], [-14, -26], [28, 34],
+      [-30, -64], [46, 54], [-88, 4], [2, 86],
+    ];
     let placed = 0, tries = 0;
     while (placed < n && tries < n * 12) {
       tries++;
@@ -702,19 +727,71 @@ export class AshenRenderer {
   }
 
   buildWater() {
-    const width = 5.6, len = 104, segs = 96;
-    const geo = new THREE.PlaneGeometry(width, len, 1, segs);
+    const mobile = window.innerWidth < 760;
+    const width = 14, len = 2 * WORLD_RADIUS * 1.29, segs = mobile ? 140 : 200;
+    const geo = new THREE.PlaneGeometry(width, len, 8, segs);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
+    const depths = new Float32Array(pos.count);
     for (let i = 0; i < pos.count; i++) {
       const z = pos.getZ(i);
-      pos.setX(i, pos.getX(i) + riverX(z));
+      const x = pos.getX(i) + riverX(z);
+      pos.setX(i, x);
       pos.setY(i, WATER_Y);
+      depths[i] = Math.max(0, Math.min(2.6, WATER_Y - heightAt(x, z)));
     }
+    geo.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
     geo.computeVertexNormals();
-    this.waterMat = new THREE.MeshPhysicalMaterial({
-      map: this.waterTex, color: 0x4f7f88, roughness: 0.16, metalness: 0.08, transparent: true, opacity: 0.86,
-      normalMap: null, clearcoat: 0.4, clearcoatRoughness: 0.3,
+    this.waterMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uFrozen: { value: 0 },
+        uOpacity: { value: 0.88 },
+        uShallow: { value: new THREE.Color(0x6fa6aa) },
+        uDeep: { value: new THREE.Color(0x1d4e59) },
+        uFoam: { value: new THREE.Color(0xdff0f2) },
+      },
+      vertexShader: `attribute float aDepth;
+uniform float uTime;
+varying float vDepth;
+varying vec2 vUv;
+varying vec3 vWorld;
+void main() {
+  vUv = uv;
+  vDepth = aDepth;
+  vec3 p = position;
+  float ripple = sin(p.z * 0.55 + uTime * 0.9 + p.x * 0.4) * 0.025;
+  p.y += ripple * clamp(aDepth, 0.0, 1.0);
+  vec4 world = modelMatrix * vec4(p, 1.0);
+  vWorld = world.xyz;
+  gl_Position = projectionMatrix * viewMatrix * world;
+}`,
+      fragmentShader: `uniform float uTime;
+uniform float uFrozen;
+uniform float uOpacity;
+uniform vec3 uShallow;
+uniform vec3 uDeep;
+uniform vec3 uFoam;
+varying float vDepth;
+varying vec2 vUv;
+varying vec3 vWorld;
+void main() {
+  float depth = clamp(vDepth / 1.6, 0.0, 1.0);
+  float flow = sin(vWorld.x * 1.4 + vWorld.z * 0.55 - uTime * 1.25) * 0.5
+             + sin(vWorld.x * 0.55 - vWorld.z * 1.7 + uTime * 0.75) * 0.35 + 0.5;
+  vec3 col = mix(uShallow, uDeep, smoothstep(0.05, 0.95, depth));
+  col += vec3(0.06, 0.1, 0.1) * flow * (0.2 + depth * 0.5);
+  float edgeFoam = smoothstep(0.34, 0.0, vDepth) * (0.55 + 0.45 * sin(vWorld.z * 2.4 + vWorld.x * 1.8 + uTime * 1.7));
+  float foamLine = smoothstep(0.72, 0.94, sin(vWorld.z * 1.35 - uTime * 1.05 + sin(vWorld.x * 1.1) * 1.2) * 0.5 + 0.5)
+                 * smoothstep(0.36, 0.08, depth);
+  float foam = clamp(edgeFoam * 0.8 + foamLine * 0.4, 0.0, 1.0);
+  col = mix(col, uFoam, foam * (1.0 - uFrozen));
+  col = mix(col, vec3(0.72, 0.82, 0.88), uFrozen * 0.65);
+  float alpha = mix(0.72, 0.92, depth) * uOpacity;
+  if (uFrozen > 0.5) alpha = 0.58;
+  gl_FragColor = vec4(col, alpha);
+}`,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
     });
     const water = new THREE.Mesh(geo, this.waterMat);
     water.receiveShadow = true; water.renderOrder = 1;
@@ -732,7 +809,7 @@ export class AshenRenderer {
     const rnd = (() => { let s = 9973; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; })();
     const mobile = window.innerWidth < 760;
     // outer ring of framing woodland: layered pines, broadleaf crowns and pale birches
-    const count = mobile ? 46 : 72;
+    const count = mobile ? 66 : 104;
     const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 2.2, 5); trunkGeo.translate(0, 1.1, 0);
     const coneGeo = new THREE.ConeGeometry(1.25, 2.3, 6);
     const coneGeo2 = new THREE.ConeGeometry(0.9, 1.9, 6);
@@ -750,16 +827,16 @@ export class AshenRenderer {
     const birchTrunks = new THREE.InstancedMesh(birchTrunk, this.birchBarkMat, count);
     const birchA = new THREE.InstancedMesh(blobGeo2, this.foliage.birchA, count * 2);
     const rockGeo = new THREE.DodecahedronGeometry(0.75, 0);
-    const rocks = new THREE.InstancedMesh(rockGeo, this.mats.cliffB, mobile ? 30 : 46);
+    const rocks = new THREE.InstancedMesh(rockGeo, this.mats.cliffB, mobile ? 64 : 100);
     const dummy = new THREE.Object3D();
     let pi = 0, oi = 0, bi = 0;
     for (let i = 0; i < count * 2; i++) {
       let a, rad, x, z, tries = 0;
       do {
         a = rnd() * Math.PI * 2;
-        rad = 43 + rnd() * 15;
+        rad = WORLD_RADIUS * 0.93 + rnd() * WORLD_RADIUS * 0.26;
         x = Math.cos(a) * rad; z = Math.sin(a) * rad; tries++;
-      } while (tries < 20 && (isWaterAt(x, z) || Math.hypot(x, z) < 43));
+      } while (tries < 20 && (isWaterAt(x, z) || Math.hypot(x, z) < WORLD_RADIUS * 0.93));
       const s = 1.0 + rnd() * 0.9;
       const gy = groundHeight(x, z);
       const kind = rnd();
@@ -794,8 +871,8 @@ export class AshenRenderer {
     for (let i = 0; i < rockN; i++) {
       let a, rad, x, z, tries = 0;
       do {
-        a = rnd() * 6.28; rad = 6 + rnd() * 38; x = Math.cos(a) * rad; z = Math.sin(a) * rad; tries++;
-      } while (tries < 30 && (isWaterAt(x, z) || Math.hypot(x, z) > 46 || Math.abs(x - riverX(z)) < 3.4));
+        a = rnd() * 6.28; rad = 6 + rnd() * (WORLD_LIMIT - 8); x = Math.cos(a) * rad; z = Math.sin(a) * rad; tries++;
+      } while (tries < 30 && (isWaterAt(x, z) || Math.hypot(x, z) > WORLD_LIMIT || Math.abs(x - riverX(z)) < 3.4));
       const s = 0.45 + rnd() * 1.25;
       dummy.position.set(x, groundHeight(x, z) + 0.15, z); dummy.rotation.set(rnd(), rnd() * 6.28, rnd()); dummy.scale.set(s, s * (0.6 + rnd() * 0.5), s); dummy.updateMatrix();
       rocks.setMatrixAt(i, dummy.matrix);
@@ -1028,7 +1105,7 @@ export class AshenRenderer {
     for (const r of this.sim.runestones) {
       const g = new THREE.Group();
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.95, 0.35, 7), this.mats.stoneDark); base.position.y = 0.16; base.receiveShadow = true; g.add(base);
-      const st = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.62, 3.3, 5), this.mats.stone); st.position.y = 1.85; st.rotation.y = r.phase; st.rotation.z = 0.035; st.castShadow = true; st.receiveShadow = true; g.add(st);
+      const st = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.28, 3.3, 5), this.mats.stone); st.position.y = 1.85; st.rotation.y = r.phase; st.rotation.z = 0.035; st.castShadow = true; st.receiveShadow = true; g.add(st);
       const top = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.5, 5), this.mats.stone); top.position.y = 3.7; top.rotation.y = r.phase; g.add(top);
       const rune = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.72, 0.02), this.mats.rune); rune.position.set(0.14, 2.0, 0.5); rune.rotation.z = -0.18; g.add(rune);
       const rune2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.035, 0.02), this.mats.rune); rune2.position.set(0.05, 2.2, 0.515); rune2.rotation.z = 0.45; g.add(rune2);
@@ -1202,6 +1279,187 @@ void main() {
     this.smokeSystem = this.makeParticleField(mobile ? 42 : 74, this.smokeTex, THREE.NormalBlending);
     this.emberSystem = this.makeParticleField(mobile ? 48 : 84, this.sparkTex, THREE.AdditiveBlending);
     this.sparkSystem = this.makeParticleField(mobile ? 22 : 40, this.sparkTex, THREE.AdditiveBlending);
+  }
+
+  initAtmosphereEmitters() {
+    const mobile = window.innerWidth < 760;
+    const count = mobile ? 8 : 14;
+    const sprites = [];
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.SpriteMaterial({ map: this.mistTex, color: 0xcfd8dd, transparent: true, opacity: 0, depthWrite: false, depthTest: true });
+      const sp = new THREE.Sprite(mat);
+      sp.renderOrder = 2; sp.visible = false;
+      this.scene.add(sp);
+      sprites.push({
+        sprite: sp, mat, z: 0, lateral: (Math.random() - 0.5) * 7.5,
+        phase: Math.random() * 6.28, speed: 0.55 + Math.random() * 0.55,
+        scale: 8 + Math.random() * 7, height: 0.45 + Math.random() * 0.35,
+        strength: 0.7 + Math.random() * 0.45,
+      });
+    }
+    this.riverFog = { sprites, placed: false };
+    this.hearthEmberSystem = this.makeParticleField(mobile ? 18 : 32, this.sparkTex, THREE.AdditiveBlending);
+  }
+
+  initAO() {
+    if (!this.renderer || !this.renderer.capabilities || !this.renderer.capabilities.isWebGL2) {
+      this.aoEnabled = false;
+      return;
+    }
+    this.aoDepthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.BasicDepthPacking });
+    this.aoQuadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.aoQuadMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDepth: { value: null },
+        uTexel: { value: new THREE.Vector2(1 / 256, 1 / 256) },
+        uRadius: { value: 4.0 },
+        uStrength: { value: 0.55 },
+        uBias: { value: 0.0018 },
+        uRange: { value: 0.022 },
+      },
+      vertexShader: `varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`,
+      fragmentShader: `uniform sampler2D tDepth;
+uniform vec2 uTexel;
+uniform float uRadius;
+uniform float uStrength;
+uniform float uBias;
+uniform float uRange;
+varying vec2 vUv;
+void main() {
+  float depth = texture2D(tDepth, vUv).x;
+  if (depth >= 0.9995) { gl_FragColor = vec4(0.0); return; }
+  float occ = 0.0;
+  const float stepA = 0.785398;
+  for (int i = 0; i < 8; i++) {
+    float a = stepA * float(i);
+    vec2 dir = vec2(cos(a), sin(a));
+    float d1 = texture2D(tDepth, vUv + dir * uTexel * uRadius).x;
+    float diff1 = depth - d1;
+    if (diff1 > uBias) occ += smoothstep(uBias, uRange, diff1);
+    vec2 dir2 = vec2(-dir.y, dir.x);
+    float d2 = texture2D(tDepth, vUv + dir2 * uTexel * uRadius * 1.9).x;
+    float diff2 = depth - d2;
+    if (diff2 > uBias) occ += smoothstep(uBias, uRange, diff2) * 0.6;
+  }
+  float ao = clamp(occ / 10.4, 0.0, 1.0);
+  gl_FragColor = vec4(0.0, 0.0, 0.0, ao * uStrength);
+}`,
+      transparent: true, depthTest: false, depthWrite: false,
+    });
+    this.aoQuadScene = new THREE.Scene();
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.aoQuadMat);
+    quad.frustumCulled = false;
+    this.aoQuadScene.add(quad);
+    this.resizeAOTarget();
+  }
+
+  resizeAOTarget() {
+    if (!this.aoEnabled) return;
+    if (this.aoTarget) {
+      if (this.aoTarget.depthTexture) this.aoTarget.depthTexture.dispose();
+      this.aoTarget.dispose();
+      this.aoTarget = null;
+    }
+    const scale = this.aoTargetScale;
+    const w = Math.max(96, Math.floor(window.innerWidth * scale));
+    const h = Math.max(96, Math.floor(window.innerHeight * scale));
+    const target = new THREE.WebGLRenderTarget(w, h, {
+      depthBuffer: true, stencilBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    });
+    const depthTexture = new THREE.DepthTexture(w, h);
+    depthTexture.type = THREE.UnsignedIntType;
+    depthTexture.format = THREE.DepthFormat;
+    depthTexture.minFilter = THREE.NearestFilter;
+    depthTexture.magFilter = THREE.NearestFilter;
+    target.depthTexture = depthTexture;
+    this.aoTarget = target;
+    this.aoTargetSize = { w, h };
+    if (this.aoQuadMat) {
+      this.aoQuadMat.uniforms.tDepth.value = depthTexture;
+      this.aoQuadMat.uniforms.uTexel.value.set(1 / w, 1 / h);
+    }
+  }
+
+  syncAtmosphere(dt, env, tx, tz) {
+    this.atmosphereTime += dt;
+    const t = this.clock;
+    // Drifting autumn fog along the low riverbed.
+    if (this.riverFog) {
+      const autumn = env.seasonIndex === 2 ? 0.52 : env.seasonIndex === 3 ? 0.17 : env.seasonIndex === 0 ? 0.14 : 0.08;
+      const dawn = env.hour >= 4 && env.hour < 9 ? 0.08 : env.hour >= 18 && env.hour < 21 ? 0.05 : 0;
+      const strength = Math.min(0.62, autumn + dawn);
+      for (const m of this.riverFog.sprites) {
+        if (!this.riverFog.placed) m.z = tz + (Math.random() - 0.5) * 72;
+        m.z += m.speed * dt;
+        if (m.z > tz + 48) m.z -= 96; else if (m.z < tz - 48) m.z += 96;
+        m.z = clamp(m.z, -WORLD_RADIUS * 0.92, WORLD_RADIUS * 0.92);
+        const x = riverX(m.z) + m.lateral + Math.sin(t * 0.12 + m.phase) * 1.2;
+        const y = WATER_Y + m.height + Math.sin(t * 0.2 + m.phase) * 0.12;
+        m.sprite.position.set(x, y, m.z);
+        const sc = m.scale * (0.9 + Math.sin(t * 0.13 + m.phase) * 0.08);
+        m.sprite.scale.set(sc, sc * 0.28, 1);
+        m.mat.color.copy(this.gradeColor.mist);
+        m.mat.opacity = Math.min(0.6, strength * m.strength * (0.68 + 0.32 * Math.sin(t * 0.17 + m.phase)));
+        m.sprite.visible = m.mat.opacity > 0.012;
+      }
+      this.riverFog.placed = true;
+    }
+    // Lightweight floating campfire embers near active hearths.
+    const S = this.hearthEmberSystem;
+    if (!S) return;
+    S.mat.uniforms.uPixelScale.value = this.pixelsPerUnit || 30;
+    const hearths = [];
+    for (const st of this.sim.structures) {
+      if (!st.built) continue;
+      if (st.type !== 'campfire' && st.type !== 'forge' && st.type !== 'kiln' && st.type !== 'keep' && st.type !== 'workshop') continue;
+      if (Math.abs(st.x - tx) > 46 || Math.abs(st.z - tz) > 46) continue;
+      hearths.push(st);
+    }
+    const spawnHearthEmber = (p) => {
+      if (!hearths.length) return false;
+      const h = hearths[Math.floor(Math.random() * hearths.length)];
+      p.active = true;
+      p.x = h.x + (Math.random() - 0.5) * 0.9;
+      p.y = groundHeight(h.x, h.z) + 0.55 + Math.random() * 0.35;
+      p.z = h.z + (Math.random() - 0.5) * 0.9;
+      p.vx = (Math.random() - 0.5) * 0.24; p.vy = 0.22 + Math.random() * 0.42; p.vz = (Math.random() - 0.5) * 0.24;
+      p.age = 0; p.life = 2.0 + Math.random() * 2.6;
+      p.size0 = 0.055 + Math.random() * 0.06; p.size1 = p.size0 * 0.45;
+      p.alpha = 0.85; p.seed = Math.random() * 6.28;
+      return true;
+    };
+    let visibleCount = 0;
+    for (let i = 0; i < S.count; i++) {
+      const p = S.particles[i];
+      if (!p.active && Math.random() < 0.16) spawnHearthEmber(p);
+      if (!p.active) { S.alphas[i] = 0; S.positions[i * 3 + 1] = -60; continue; }
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        if (!spawnHearthEmber(p)) { S.alphas[i] = 0; S.positions[i * 3 + 1] = -60; continue; }
+        p.age = 0;
+      }
+      const k = p.age / p.life;
+      p.x += (p.vx + Math.sin(t * 1.5 + p.seed) * 0.16) * dt;
+      p.y += p.vy * dt; p.vy *= (1 - 0.12 * dt);
+      p.z += (p.vz + Math.cos(t * 1.3 + p.seed) * 0.14) * dt;
+      const i3 = i * 3;
+      S.positions[i3] = p.x; S.positions[i3 + 1] = p.y; S.positions[i3 + 2] = p.z;
+      const fade = Math.sin(Math.min(1, k) * Math.PI);
+      S.alphas[i] = p.alpha * fade;
+      S.sizes[i] = p.size0 + (p.size1 - p.size0) * k;
+      S.colors[i3] = 1.0; S.colors[i3 + 1] = 0.48 + (1 - k) * 0.35; S.colors[i3 + 2] = 0.12 + (1 - k) * 0.18;
+      visibleCount++;
+    }
+    S.pts.visible = visibleCount > 0;
+    S.geo.attributes.position.needsUpdate = true;
+    S.geo.attributes.aSize.needsUpdate = true;
+    S.geo.attributes.aAlpha.needsUpdate = true;
+    S.geo.attributes.aColor.needsUpdate = true;
   }
 
   initLights() {
@@ -1937,6 +2195,104 @@ void main() {
             addBox(0.36, 0.56, 0.12, this.mats.windowGlow, -1.35, 0.78, 2.2, 0, 0.35, 0, false);
             addCyl(0.08, 0.1, 1.2, this.mats.woodDark, 1.4, 0.65, 2.0, 5);
           }
+          break;
+        }
+        case 'bridge': {
+          // Central river crossing: wide timber deck, stone footings, rails and torches.
+          for (let i = 0; i < 13; i++) {
+            addBox(0.82, 0.14, 4.6, i % 2 === 0 ? this.mats.wood : this.mats.woodDark, -6.0 + i, 0.56, 0, 0, i % 2 === 0 ? 0.04 : -0.04, 0);
+          }
+          for (const sz of [-1.55, 1.55]) {
+            addBox(12.8, 0.22, 0.22, this.mats.woodDark, 0, 0.34, sz);
+            addBox(12.8, 0.26, 0.18, this.mats.log, 0, 0.74, sz);
+            for (let x = -6; x <= 6; x += 2) {
+              addCyl(0.14, 0.18, 2.25, this.mats.log, x, 1.14, sz, 5);
+              addBox(0.3, 0.18, 0.3, this.mats.stoneDark, x, 0.09, sz);
+              addRod(x, 1.24, sz, x, 0.74, sz, this.mats.woodDark, 0.05);
+            }
+            addRod(-6, 1.28, sz, 6, 1.28, sz, this.mats.woodDark, 0.06);
+            addRod(-6, 1.3, sz, 6, 1.3, sz, this.mats.hay, 0.02);
+          }
+          for (let x = -5; x <= 5; x += 2) {
+            addRod(x, 1.24, -1.55, x + 1, 0.86, -1.55, this.mats.woodDark, 0.045);
+            addRod(x, 1.24, 1.55, x + 1, 0.86, 1.55, this.mats.woodDark, 0.045);
+          }
+          for (const sx of [-1, 1]) {
+            addPost(sx * 5.85, 0, 2.7, this.mats.woodDark, 0.13, true);
+            addBox(0.08, 1.05, 0.64, this.mats.gold, sx * 5.85, 2.62, 0.35, 0, 0, 0, false);
+            addFireHere(sx * 5.0, 0.98, sx * 1.62, 0.42, { sparks: false, smokeScale: 0.65 });
+          }
+          addSmokeHere(0, 3.0, 0, 0.45, 'bridge');
+          break;
+        }
+        case 'frontier_market': {
+          // Neutral Frontier Market: no clan banner, open stalls for flint and timber barter.
+          addBox(7.0, 0.16, 5.8, this.mats.stoneDark, 0, 0.08, 0);
+          // back stall
+          for (const [px, pz] of [[-2.3, -2.3], [2.3, -2.3], [-2.3, -0.8], [2.3, -0.8]]) addPost(px, pz, 2.2, this.mats.woodDark, 0.11, true);
+          addBox(5.2, 0.16, 0.16, this.mats.log, 0, 2.28, -2.3);
+          addBox(5.2, 0.16, 0.16, this.mats.log, 0, 2.28, -0.8);
+          for (let i = 0; i < 6; i++) addBox(0.84, 0.075, 1.85, i % 2 ? this.mats.plaster : this.mats.hay, -2.1 + i * 0.84, 2.38, -1.55, 0.09, 0, 0, false);
+          addBox(4.8, 0.15, 0.78, this.mats.wood, 0, 0.94, -1.35);
+          for (const sx of [-2.0, 2.0]) addBox(0.14, 0.86, 0.14, this.mats.woodDark, sx, 0.5, -1.35);
+          for (let i = 0; i < 3; i++) addCyl(0.19, 0.24, 0.36, this.mats.grain, -1.5 + i * 0.52, 1.2, -1.35, 6);
+          addCyl(0.13, 0.13, 0.64, this.mats.hide, 0.1, 1.08, -1.28, 7, 0, 0, Math.PI / 2);
+          addBox(0.46, 0.1, 0.26, this.mats.iron, 1.45, 1.07, -1.35);
+          // left timber and flint stall
+          for (const [px, pz] of [[-3.0, 0.1], [-1.7, 0.1], [-3.0, 2.0], [-1.7, 2.0]]) addPost(px, pz, 2.0, this.mats.woodDark, 0.09, true);
+          for (let i = 0; i < 3; i++) addBox(0.62, 0.07, 1.9, i % 2 ? this.mats.plaster : this.mats.hay, -2.72 + i * 0.56, 2.13, 1.05, 0, 0, 0, false);
+          addBox(0.72, 0.72, 1.9, this.mats.wood, -2.35, 0.52, 1.05);
+          addWoodpile(-2.3, 1.75, 5);
+          for (let i = 0; i < 3; i++) this.addRockSmall(g, -3.3, 0.18, 0.5 + i * 0.44, 0.26);
+          // right stall and crates
+          for (const [px, pz] of [[1.7, 0.1], [3.0, 0.1], [3.0, 2.0]]) addPost(px, pz, 2.0, this.mats.woodDark, 0.09, true);
+          for (let i = 0; i < 3; i++) addBox(0.62, 0.07, 1.9, i % 2 ? this.mats.hay : this.mats.plaster, 1.98 + i * 0.56, 2.13, 1.05, 0, 0, 0, false);
+          addBox(1.25, 0.14, 0.78, this.mats.wood, 2.42, 0.94, 0.95);
+          addBox(0.6, 0.16, 0.8, this.mats.hide, 2.42, 1.08, 0.95);
+          addCrate(2.55, 0.36, 2.35, 0.56, 0.52, 0.56);
+          addBarrel(1.35, 2.35, 0.7, 0.26);
+          addBarrel(3.25, -0.5, 0.62, 0.24);
+          // neutral banner pole and central fire
+          addPost(0, 2.55, 4.1, this.mats.woodDark, 0.08, true);
+          addBox(0.06, 1.3, 0.78, this.mats.plaster, 0.0, 3.72, 0.42, 0, 0, 0.06, false);
+          addBox(0.07, 0.07, 0.86, this.mats.gold, 0.0, 4.38, 0.42, 0, 0, 0, false);
+          addBox(0.95, 0.07, 0.95, this.mats.windowGlow, 0, 1.25, 0.2, 0, 0.78, 0, false);
+          addCyl(0.52, 0.62, 0.5, this.mats.stoneDark, 0, 0.26, 0.2, 8);
+          addFireHere(0, 0.55, 0.2, 0.64, { sparks: false, smokeScale: 0.75 });
+          break;
+        }
+        case 'stone_circle': {
+          // Neutral Stone Circle: older than the clans, unclaimed by any banner.
+          addCyl(2.9, 3.15, 0.2, this.mats.stoneDark, 0, 0.1, 0, 12);
+          const n = 11;
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI * 2 + 0.2;
+            const rad = 2.55;
+            const h = 1.75 + (i % 3) * 0.46;
+            addCyl(0.27, 0.4, h, i % 2 ? this.mats.stone : this.mats.stoneDark, Math.cos(a) * rad, h / 2 + 0.14, Math.sin(a) * rad, 5, 0.02, i, 0.03);
+            if (i % 2 === 0 || i === 3 || i === 7) {
+              const rx = Math.cos(a) * (rad - 0.3), rz = Math.sin(a) * (rad - 0.3);
+              addBox(0.05, 0.48, 0.025, this.mats.rune, rx, h * 0.68, rz, 0, Math.PI / 2 - a, 0.18);
+              addBox(0.26, 0.05, 0.025, this.mats.rune, rx, h * 0.8, rz, 0, Math.PI / 2 - a, 0.5);
+              addBox(0.04, 0.36, 0.025, this.mats.rune, rx, h * 0.56, rz, 0, Math.PI / 2 - a, -0.35);
+            }
+            if (i === 1 || i === 6) addBox(0.07, 0.85, 0.55, i === 1 ? this.mats.plaster : this.mats.hay, Math.cos(a) * (rad + 0.12), 1.35, Math.sin(a) * (rad + 0.12), 0, Math.PI / 2 - a, 0.06, false);
+          }
+          // central dolmen arch over the altar
+          addBox(0.75, 3.0, 0.55, this.mats.stone, -1.15, 1.6, -1.1, 0, 0.25, 0.02);
+          addBox(0.75, 3.0, 0.55, this.mats.stone, 1.15, 1.6, -1.1, 0, 0.25, -0.02);
+          addBox(3.3, 0.46, 0.72, this.mats.stoneDark, 0, 3.28, -1.1, 0, 0.25, 0);
+          addBox(0.26, 0.62, 0.05, this.mats.rune, 0, 2.5, -0.88, 0, 0.25, 0.22);
+          addBox(0.98, 0.24, 0.98, this.mats.stoneDark, 0, 0.3, 0.1);
+          addBox(0.58, 0.34, 0.58, this.mats.stone, 0, 0.6, 0.1);
+          addBox(0.36, 0.14, 0.36, this.mats.gold, 0, 0.82, 0.1);
+          addCyl(0.2, 0.28, 0.55, this.mats.stoneDark, -1.85, 0.3, 1.35, 6);
+          addBox(0.4, 0.08, 0.4, this.mats.iron, -1.85, 0.6, 1.35);
+          addFireHere(-1.85, 0.64, 1.35, 0.42, { sparks: false, smokeScale: 0.65 });
+          addCyl(0.2, 0.28, 0.55, this.mats.stoneDark, 1.5, 0.3, 1.65, 6);
+          addBox(0.4, 0.08, 0.4, this.mats.iron, 1.5, 0.6, 1.65);
+          addFireHere(1.5, 0.64, 1.65, 0.42, { sparks: false, smokeScale: 0.65 });
+          addSmokeHere(0, 3.4, -1.1, 0.55, 'circle');
           break;
         }
         default: break;
@@ -3030,13 +3386,17 @@ void main() {
     this.mats.cliffA.color.setHex(0x6b665d).lerp(c1.setHex(0xdfe9f1), Math.min(0.45, env.snowCover * 0.4));
     this.mats.cliffB.color.setHex(0x8a7e6d).lerp(c1.setHex(0xe4edf4), Math.min(0.35, env.snowCover * 0.3));
     this.mats.cliffC.color.setHex(0xa6987f).lerp(c1.setHex(0xeef4fa), Math.min(0.8, env.snowCover * 0.82));
-    // water
-    this.waterTex.offset.y = (this.waterTex.offset.y + dt * 0.018) % 1;
-    this.waterMat.color.copy(gc.water);
-    this.waterMat.roughness = env.frozen ? 0.42 : 0.16;
+    // water — procedural flow shader with depth tint, shoreline foam and frozen state
+    const wu = this.waterMat.uniforms;
+    wu.uTime.value = this.clock;
+    wu.uShallow.value.copy(gc.water).lerp(c1.setHex(0x9fd3d1), 0.35);
+    wu.uDeep.value.copy(gc.water).multiplyScalar(0.52);
+    wu.uFoam.value.setHex(env.frozen ? 0xe8f5ff : 0xdff0f2);
+    wu.uFrozen.value = env.frozen ? 1 : 0;
+    wu.uOpacity.value = env.frozen ? 0.55 : 0.88;
     this.water.visible = true;
     this.ice.visible = env.frozen;
-    if (env.frozen) { this.waterMat.opacity = 0.5; this.ice.material.opacity = 0.78; } else { this.waterMat.opacity = 0.86; }
+    if (env.frozen) this.ice.material.opacity = 0.78;
     // sun & sky lights with lower, raking angles for longer shadows
     const hour = env.hour;
     const t = (hour - 6) / 12;
@@ -3051,9 +3411,9 @@ void main() {
     this.sun.position.set(tx + sx, sunHeight, tz + sz + 4);
     this.sunTarget.position.set(tx, 0, tz);
     this.sun.target = this.sunTarget;
-    const half = Math.min(54, Math.max(28, 32 / Math.max(0.7, this.zoom)));
+    const half = Math.min(70, Math.max(30, 34 / Math.max(0.6, this.zoom)));
     const sc = this.sun.shadow.camera;
-    sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 1; sc.far = 185; sc.updateProjectionMatrix();
+    sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 1; sc.far = 220; sc.updateProjectionMatrix();
     this.hemi.color.copy(gc.hemiSky);
     this.hemi.groundColor.copy(gc.hemiGround);
     this.hemi.intensity = 0.74 + day * 0.32 + (env.snow > 0.2 ? 0.07 : 0);
@@ -3065,6 +3425,7 @@ void main() {
     this.syncWeather(dt, env, tx, tz);
     this.syncParticles(dt, env);
     this.syncMist(dt, env, tx, tz);
+    this.syncAtmosphere(dt, env, tx, tz);
     this.syncGrade(env, palette, day);
     // firelight pool
     this.syncLights(env);
@@ -3453,8 +3814,8 @@ void main() {
         }
         const pg = this.groundPoint(e.clientX, e.clientY);
         if (this.gestureMoved) {
-          this.targetGoal.x = clamp(this.targetGoal.x - (pg.x - p.g.x), -38, 38);
-          this.targetGoal.z = clamp(this.targetGoal.z - (pg.z - p.g.z), -38, 38);
+          this.targetGoal.x = clamp(this.targetGoal.x - (pg.x - p.g.x), -WORLD_LIMIT, WORLD_LIMIT);
+          this.targetGoal.z = clamp(this.targetGoal.z - (pg.z - p.g.z), -WORLD_LIMIT, WORLD_LIMIT);
           p.g = pg; this.followId = null;
         }
       } else if (this.pointers.size >= 2) {
@@ -3464,12 +3825,12 @@ void main() {
         const midX = (pts[0].x + pts[1].x) / 2, midY = (pts[0].y + pts[1].y) / 2;
         if (this.pinchStart > 10) {
           const f = clamp(dist / this.pinchStart, 0.45, 2.4);
-          this.zoomGoal = clamp(this.pinchZoom * f, 0.62, 3.3);
+          this.zoomGoal = clamp(this.pinchZoom * f, 0.28, 3.3);
         }
         const mg = this.groundPoint(midX, midY);
         if (this.pinchGround) {
-          this.targetGoal.x = clamp(this.targetGoal.x - (mg.x - this.pinchGround.x), -38, 38);
-          this.targetGoal.z = clamp(this.targetGoal.z - (mg.z - this.pinchGround.z), -38, 38);
+          this.targetGoal.x = clamp(this.targetGoal.x - (mg.x - this.pinchGround.x), -WORLD_LIMIT, WORLD_LIMIT);
+          this.targetGoal.z = clamp(this.targetGoal.z - (mg.z - this.pinchGround.z), -WORLD_LIMIT, WORLD_LIMIT);
         }
         this.pinchGround = mg;
         this.followId = null;
@@ -3523,7 +3884,7 @@ void main() {
       e.preventDefault();
       this.stopCameraOrbit();
       const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.04 : 0.0012));
-      this.zoomGoal = clamp(this.zoomGoal * factor, 0.62, 3.3);
+      this.zoomGoal = clamp(this.zoomGoal * factor, 0.28, 3.3);
     }, { passive: false });
   }
 
@@ -3645,7 +4006,7 @@ void main() {
     if (!this.sim || !this.sim.holdings || !this.sim.holdings.length) return;
     const width = 0.28;
     for (const h of this.sim.holdings) {
-      const poly = holdingVoronoiCell(h, this.sim.holdings, 42);
+      const poly = holdingVoronoiCell(h, this.sim.holdings, WORLD_LIMIT);
       const pos = [], idx = [];
       for (let i = 0; i < poly.length; i++) {
         const p = poly[i], q = poly[(i + 1) % poly.length];
@@ -3772,9 +4133,9 @@ void main() {
   }
 
   focusOn(x, z, zoom = null) {
-    this.targetGoal.x = clamp(x, -38, 38);
-    this.targetGoal.z = clamp(z, -38, 38);
-    if (zoom) this.zoomGoal = clamp(zoom, 0.62, 3.3);
+    this.targetGoal.x = clamp(x, -WORLD_LIMIT, WORLD_LIMIT);
+    this.targetGoal.z = clamp(z, -WORLD_LIMIT, WORLD_LIMIT);
+    if (zoom) this.zoomGoal = clamp(zoom, 0.28, 3.3);
     this.followId = null;
     this.orbitActive = false;
   }
@@ -3782,8 +4143,8 @@ void main() {
   cycleCameraPreset() {
     const p = this.viewPresets[this.presetIndex % this.viewPresets.length];
     this.presetIndex = (this.presetIndex + 1) % this.viewPresets.length;
-    this.targetGoal.set(clamp(p.x, -38, 38), 0, clamp(p.z, -38, 38));
-    this.zoomGoal = clamp(window.innerWidth < 760 ? p.zoom * 0.72 : p.zoom, 0.62, 3.3);
+    this.targetGoal.set(clamp(p.x, -WORLD_LIMIT, WORLD_LIMIT), 0, clamp(p.z, -WORLD_LIMIT, WORLD_LIMIT));
+    this.zoomGoal = clamp(window.innerWidth < 760 ? p.zoom * 0.72 : p.zoom, 0.28, 3.3);
     this.camYawGoal = p.yaw;
     this.camElevGoal = p.elev;
     this.orbitActive = true;
@@ -3800,8 +4161,8 @@ void main() {
   }
 
   resetCamera() {
-    this.targetGoal.set(0, 0, -1.5);
-    this.zoomGoal = window.innerWidth < 760 ? 0.98 : 1.42;
+    this.targetGoal.set(0, 0, 0);
+    this.zoomGoal = this.defaultZoom;
     this.camYawGoal = Math.PI / 4;
     this.camElevGoal = 0.73;
     this.orbitActive = false;
@@ -3816,6 +4177,7 @@ void main() {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, w < 760 ? 1.5 : 1.8));
     this.renderer.setSize(w, h, false);
     this.setCameraFrustum();
+    this.resizeAOTarget();
   }
 
   // ---------------------------------------------------------------------------
@@ -3827,7 +4189,7 @@ void main() {
     // follow agent
     if (this.followId != null) {
       const a = this.sim.agent(this.followId);
-      if (a && !a.dead) { this.targetGoal.x = clamp(a.x, -38, 38); this.targetGoal.z = clamp(a.z, -38, 38); }
+      if (a && !a.dead) { this.targetGoal.x = clamp(a.x, -WORLD_LIMIT, WORLD_LIMIT); this.targetGoal.z = clamp(a.z, -WORLD_LIMIT, WORLD_LIMIT); }
       else this.followId = null;
     }
     const k = 1 - Math.exp(-dt * 7.5);
@@ -3877,7 +4239,42 @@ void main() {
   }
 
   render() {
+    if (!this.aoEnabled || !this.aoTarget || !this.aoQuadMat) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+    // Ambient occlusion depth pass: render occlusion geometry into a reduced-resolution depth target.
+    const hidden = [];
+    this.scene.traverse((o) => {
+      if (!o.visible) return;
+      if (o.isSprite || o.isPoints || o.isLine || o.isLineSegments) {
+        o.visible = false; hidden.push(o);
+      } else if (o.isMesh && o.material && o.material.transparent) {
+        o.visible = false; hidden.push(o);
+      }
+    });
+    const prevOverride = this.scene.overrideMaterial;
+    this.scene.overrideMaterial = this.aoDepthMat;
+    this.renderer.setRenderTarget(this.aoTarget);
+    this.renderer.clear(true, true, true);
     this.renderer.render(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    this.scene.overrideMaterial = prevOverride;
+    for (const o of hidden) o.visible = true;
+    // Main scene pass.
+    this.renderer.render(this.scene, this.camera);
+    // Composite depth-derived ambient occlusion over the frame.
+    const u = this.aoQuadMat.uniforms;
+    const scale = this.aoTargetSize.w / Math.max(1, window.innerWidth);
+    const ppu = this.pixelsPerUnit || 30;
+    u.uRadius.value = clamp(ppu * scale * 1.35, 1.6, 16);
+    u.uStrength.value = this.sim.env.nightFactor > 0.55 ? 0.5 : 0.64;
+    u.uBias.value = 0.0016;
+    u.uRange.value = 0.022;
+    const prevAutoClear = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+    this.renderer.render(this.aoQuadScene, this.aoQuadCamera);
+    this.renderer.autoClear = prevAutoClear;
   }
 }
 

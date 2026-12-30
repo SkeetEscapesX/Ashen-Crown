@@ -4,6 +4,7 @@ import {
   ROYAL_BUILDINGS, ROYAL_UNITS, royalUpgradeCost, royalUpgradeTime, CAMPAIGN_CENTURIES,
 } from './sim.js';
 import { AshenRenderer } from './render.js';
+import { ChronicleUI } from './ui.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,6 +27,9 @@ const STRUCT_DESC = {
   shrine: 'A ring of standing stones, a carved pole and offerings of grain. Here the clans try to bargain with thunder and the dark.',
   keep: 'Mortared stone rising above the palisade, with arrow slits, banner and fire. The valley has found itself a throne.',
   market: 'A timber counter under a patched awning, heaped with grain sacks, iron ingots and rolled hides. On market day the kin-band gathers here to barter, gossip and load the pack-mules.',
+  bridge: 'A timber bridge across the central river, joining the western and eastern paths and making the frontier crossing passable in every season.',
+  frontier_market: 'Neutral stalls beside the crossing where no clan banner flies. Here the kin-bands barter surplus flint and timber and measure one another in peace.',
+  stone_circle: 'An older ring of standing stones at the heart of the neutral buffer. No clan owns it, yet every clan reads its runes.',
 };
 const TRADE_LABELS = { food: 'grain', iron: 'iron', hide: 'hides' };
 function goodsText(goods) {
@@ -105,7 +109,7 @@ function start() {
   const el = {
     loading: $('loading'), season: $('seasonLabel'), clock: $('clockLabel'), eraName: $('eraName'), eraBar: $('eraBar'), eraSub: $('eraSub'),
     statPop: $('statPop'), statFood: $('statFood'), statStructures: $('statStructures'), statSick: $('statSick'),
-    clanList: $('clanList'), omenLine: $('omenLine'), chronicleList: $('chronicleList'), chroniclePanel: $('chroniclePanel'),
+    clanList: $('clanList'), omenLine: $('omenLine'), chronicleList: $('chronicleList'), chroniclePanel: $('chroniclePanel'), diplomacyMeter: $('diplomacyMeter'),
     realmPanel: $('realmPanel'), inspector: $('inspector'), inspClose: $('inspClose'), inspTitle: $('inspTitle'), inspName: $('inspName'),
     inspSub: $('inspSub'), inspDot: $('inspDot'), tabs: $('inspTabs'), brainCanvas: $('brainCanvas'), brainAction: $('brainAction'),
     brainReward: $('brainReward'), drivesGrid: $('drivesGrid'), vitalsBars: $('vitalsBars'), genomeBars: $('genomeBars'), gearList: $('gearList'),
@@ -505,7 +509,7 @@ function start() {
         sim.commandUnits(state.selection, 'attack', { targetKind: 'agent', targetId: hit.agent.id });
       } else if (hit && hit.type === 'structure' && hit.structure && hit.structure.built) {
         const s = hit.structure;
-        if (s.royal || s.clan === 'crown') { flashHint('The Crown’s own works cannot be stormed'); return; }
+        if (s.royal || s.clan === 'crown' || s.clan === 'neutral') { flashHint('Neutral and Crown works cannot be stormed'); return; }
         const res = sim.commandUnits(state.selection, 'attack', { targetKind: 'structure', targetId: s.id });
         if (!res.ok && res.msg) { flashHint(res.msg); return; }
         flashHint('Warband marches on the structure');
@@ -565,7 +569,7 @@ function start() {
       const s = hit.structure;
       if (!s.built) { sim.commandUnits(state.selection, 'build', { targetKind: 'structure', targetId: s.id }); return; }
       const hasWb = state.selection.some(id => { const a = sim.agent(id); return a && a.warbandId; });
-      if (hasWb && !s.royal && s.clan !== 'crown') {
+      if (hasWb && !s.royal && s.clan !== 'crown' && s.clan !== 'neutral') {
         const res = sim.commandUnits(state.selection, 'attack', { targetKind: 'structure', targetId: s.id });
         flashHint(res.ok ? 'Warband marches on the structure' : (res.msg || 'Cannot storm that structure'));
         return;
@@ -662,7 +666,7 @@ function start() {
       el.placeLocate.onclick = () => { renderer.focusOn(s.x, s.z, 1.9); };
       return;
     }
-    const clan = sim.clanMap[s.clan] || { name: 'Clanless', tint: '#888' };
+    const clan = sim.clanMap[s.clan] || { name: s.neutral ? 'Neutral' : 'Clanless', tint: s.neutral ? '#c9a25c' : '#888' };
     el.inspector.classList.remove('royal');
     el.tabs.hidden = true;
     document.querySelectorAll('.insp-panel').forEach(p => { p.hidden = true; });
@@ -2713,22 +2717,9 @@ function start() {
     }
   }
 
+  let chronicleUI = null;
   function updateChronicle() {
-    const events = sim.events;
-    const newOnes = events.filter(e => e.id > state.lastEventId);
-    if (!newOnes.length) { if (!state.chronicleInit) state.chronicleInit = true; return; }
-    state.lastEventId = events[events.length - 1].id;
-    const wasInit = state.chronicleInit;
-    for (const ev of newOnes) {
-      const div = document.createElement('div');
-      div.className = `chron-item ${ev.type} ${ev.important ? 'important' : ''}`;
-      div.innerHTML = `<div class="chron-meta"><i></i>${esc(ev.season)} · Year ${ev.year} · Day ${ev.day}</div>
-        <strong class="chron-title">${esc(ev.title)}</strong><p class="chron-text">${esc(ev.text)}</p>`;
-      el.chronicleList.prepend(div);
-      if (ev.important && wasInit) showToast(ev.title, ev.text);
-    }
-    while (el.chronicleList.children.length > 70) el.chronicleList.removeChild(el.chronicleList.lastChild);
-    state.chronicleInit = true;
+    if (chronicleUI) chronicleUI.update();
   }
   function showToast(title, text) {
     clearTimeout(state.toastTimer);
@@ -2740,6 +2731,12 @@ function start() {
       state.toastTimer = setTimeout(() => { el.toast.hidden = true; }, 480);
     }, 4800);
   }
+  chronicleUI = new ChronicleUI({
+    sim,
+    listEl: el.chronicleList,
+    meterEl: el.diplomacyMeter,
+    toastFn: showToast,
+  });
 
   function updatePowers() {
     for (const key of Object.keys(powerButtons)) {

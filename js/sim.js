@@ -1,26 +1,38 @@
 // ASHEN CROWN — an autonomous medieval artificial-life simulation.
 // Everything in this file is simulation logic; rendering lives in render.js.
 
-export const WORLD_RADIUS = 45;
 export const WATER_Y = 0.22;
+export const WORLD_SCALE = 2.5;
+export const WORLD_RADIUS = 45 * WORLD_SCALE;
+export const WORLD_LIMIT = 104;
 export const MAX_POP = 64;
+export const START_POP_PER_CLAN = 12;
+export const SPATIAL_CELL_SIZE = 16;
+export const NEUTRAL_CENTER = { x: 0, z: 0 };
+export const NEUTRAL_BUFFER_RADIUS = 34;
+export const RIVER_CROSSING = { x: -6, z: 0 };
+export const FRONTIER_MARKET_POS = { x: 7, z: 3 };
+export const NEUTRAL_STONE_CIRCLE_POS = { x: -26, z: 7 };
+export const NORTHERN_CRAGS = { x: 6, z: -64 };
 export const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'];
 export const DAY_LENGTH = 150;
 export const SEASON_LENGTH = 120;
 export const ERA_NAMES = ['Bare Hands', 'First Sparks', 'Flint & Timber', 'Hearths & Furrows', 'Iron & Ash', 'Stone & Crown'];
+export const TRUCE_DAYS = 30;
 
 export function riverX(z) {
-  return -7 + Math.sin(z * 0.075) * 4.5 + Math.sin(z * 0.21) * 1.15;
+  return -6 + Math.sin(z * 0.03) * 6.5 + Math.sin(z * 0.085) * 2.2;
 }
 
 export function heightAt(x, z) {
-  const base = 1.15 + Math.sin(x * 0.08) * 0.32 + Math.cos(z * 0.07) * 0.3 + Math.sin((x + z) * 0.05) * 0.24;
-  const hill = 2.35 * Math.exp(-((x - 25) ** 2 + (z + 24) ** 2) / 160);
-  const basin = -0.55 * Math.exp(-((x - 4) ** 2 + (z - 4) ** 2) / 280);
+  const base = 1.15 + Math.sin(x * 0.032) * 0.42 + Math.cos(z * 0.028) * 0.38 + Math.sin((x + z) * 0.02) * 0.3;
+  const crags = 3.15 * Math.exp(-(((x - NORTHERN_CRAGS.x) ** 2 + (z - NORTHERN_CRAGS.z) ** 2) / 980));
+  const eastRidge = 0.82 * Math.exp(-(((x - 68) ** 2 + (z - 8) ** 2) / 700));
+  const basin = -0.48 * Math.exp(-((x * x + z * z) / 1600));
   const d = Math.abs(x - riverX(z));
-  const river = 1.95 * Math.exp(-(d * d) / 11);
-  const edge = Math.max(0, Math.hypot(x, z) - 38) * 0.11;
-  return Math.max(-1.6, Math.min(4.7, base + hill + basin - river - edge));
+  const river = 2.05 * Math.exp(-(d * d) / 24);
+  const edge = Math.max(0, Math.hypot(x, z) - (WORLD_LIMIT - 16)) * 0.12;
+  return Math.max(-1.8, Math.min(7.4, base + crags + eastRidge + basin - river - edge));
 }
 
 export function groundHeight(x, z) {
@@ -29,6 +41,50 @@ export function groundHeight(x, z) {
 
 export function isWater(x, z) {
   return heightAt(x, z) < WATER_Y - 0.04;
+}
+
+export function isInNeutralBuffer(x, z, pad = 0) {
+  return Math.hypot(x - NEUTRAL_CENTER.x, z - NEUTRAL_CENTER.z) <= NEUTRAL_BUFFER_RADIUS + pad;
+}
+
+export class SpatialGrid {
+  constructor(cellSize = SPATIAL_CELL_SIZE) {
+    this.cellSize = Math.max(4, cellSize);
+    this.cells = new Map();
+  }
+  clear() { this.cells.clear(); }
+  _key(cx, cz) { return `${cx},${cz}`; }
+  insert(item, x = item.x, z = item.z) {
+    const cx = Math.floor(x / this.cellSize), cz = Math.floor(z / this.cellSize);
+    const key = this._key(cx, cz);
+    let cell = this.cells.get(key);
+    if (!cell) { cell = []; this.cells.set(key, cell); }
+    cell.push(item);
+  }
+  forEachNear(x, z, radius, fn) {
+    const cs = this.cellSize;
+    const x0 = Math.floor((x - radius) / cs), x1 = Math.floor((x + radius) / cs);
+    const z0 = Math.floor((z - radius) / cs), z1 = Math.floor((z + radius) / cs);
+    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+      const cell = this.cells.get(this._key(cx, cz));
+      if (!cell) continue;
+      for (let i = 0; i < cell.length; i++) fn(cell[i]);
+    }
+  }
+  nearest(x, z, maxDist, filter = null) {
+    let best = null, bestD = maxDist * maxDist;
+    this.forEachNear(x, z, maxDist, (item) => {
+      if (filter && !filter(item)) return;
+      const d = (item.x - x) ** 2 + (item.z - z) ** 2;
+      if (d < bestD) { bestD = d; best = item; }
+    });
+    return best;
+  }
+  countNear(x, z, radius, filter = null) {
+    let n = 0;
+    this.forEachNear(x, z, radius, (item) => { if (!filter || filter(item)) n++; });
+    return n;
+  }
 }
 
 export function mulberry32(a) {
@@ -41,6 +97,7 @@ export function mulberry32(a) {
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const clamp01 = v => clamp(v, 0, 1);
 const lerp = (a, b, t) => a + (b - a) * t;
 function smooth(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 const dist2 = (a, b) => { const dx = a.x - b.x, dz = a.z - b.z; return dx * dx + dz * dz; };
@@ -269,29 +326,32 @@ export const STRUCTURES = {
   wall: { name: 'palisade', needs: { stone: 4, wood: 2 }, radius: 2.9, req: ['masonry'], title: 'A Wall is Raised', text: 'Sharpened stakes and rough stone bite into the earth to guard the clan.', },
   shrine: { name: 'shrine', needs: { stone: 3, wood: 1 }, radius: 2.4, req: ['faith'], title: 'A Shrine of Standing Stones', text: 'A ring of stones and a pole of offerings face the old runes.', lights: true, warm: 4 },
   keep: { name: 'stone keep', needs: { stone: 8, wood: 4, iron: 2 }, radius: 3.4, req: ['masonry', 'forging', 'faith'], title: 'A Stone Keep Stands', text: 'Mortared stone rises above the palisade, with arrow slits and a banner on its crown.', lights: true, warm: 8 },
+  bridge: { name: 'river bridge', needs: {}, radius: 4.6, req: [], title: 'The River Bridge', text: 'A timber bridge crosses the central river, linking the western and eastern paths.' },
+  frontier_market: { name: 'frontier market', needs: {}, radius: 3.6, req: [], title: 'The Frontier Market', text: 'Neutral ground beside the crossing, where clans may barter surplus flint and timber.' },
+  stone_circle: { name: 'neutral stone circle', needs: {}, radius: 4.4, req: [], title: 'The Neutral Stone Circle', text: 'Older than the clans, the central standing stones belong to no banner.' },
 };
 
 export const CLAN_DEFS = [
-  { id: 'red', name: 'Red Hand', tint: '#a8443a', dark: '#5b241f', center: [-9, 4] },
-  { id: 'ash', name: 'Ash Ravens', tint: '#5f7287', dark: '#2d3948', center: [9, 5] },
-  { id: 'stag', name: 'Pale Stags', tint: '#c2a368', dark: '#65512f', center: [0, -10] },
-  { id: 'outlaw', name: 'Outlaws', tint: '#3c3542', dark: '#1c1822', center: [-28, -22], hidden: true },
+  { id: 'red', name: 'Red Hand', tint: '#a8443a', dark: '#5b241f', center: [-58, 46], heartland: 'south-west plains' },
+  { id: 'ash', name: 'Ash Ravens', tint: '#5f7287', dark: '#2d3948', center: [64, 10], heartland: 'eastern timber' },
+  { id: 'stag', name: 'Pale Stags', tint: '#c2a368', dark: '#65512f', center: [6, -64], heartland: 'northern crags' },
+  { id: 'outlaw', name: 'Outlaws', tint: '#3c3542', dark: '#1c1822', center: [54, 58], hidden: true, heartland: 'south-east wilds' },
 ];
 
 export const HOLDING_DEFS = [
-  { id: 'emberhold', name: 'Emberhold', kind: 'seat', clan: 'red', x: -9, z: 4 },
-  { id: 'dunmoor', name: 'Dunmoor', kind: 'town', clan: 'red', x: -18, z: 12 },
-  { id: 'cinderfell', name: 'Cinderfell', kind: 'seat', clan: 'ash', x: 9, z: 5 },
-  { id: 'stoneford', name: 'Stoneford', kind: 'town', clan: 'ash', x: 18, z: 12 },
-  { id: 'frostmere', name: 'Frostmere', kind: 'seat', clan: 'stag', x: 0, z: -10 },
-  { id: 'mistwood', name: 'Mistwood', kind: 'town', clan: 'stag', x: 0, z: -21 },
+  { id: 'emberhold', name: 'Emberhold', kind: 'seat', clan: 'red', x: -58, z: 46 },
+  { id: 'dunmoor', name: 'Dunmoor', kind: 'town', clan: 'red', x: -76, z: 28 },
+  { id: 'cinderfell', name: 'Cinderfell', kind: 'seat', clan: 'ash', x: 64, z: 10 },
+  { id: 'stoneford', name: 'Stoneford', kind: 'town', clan: 'ash', x: 82, z: 20 },
+  { id: 'frostmere', name: 'Frostmere', kind: 'seat', clan: 'stag', x: 6, z: -64 },
+  { id: 'mistwood', name: 'Mistwood', kind: 'town', clan: 'stag', x: 22, z: -80 },
 ];
 const HOLDING_NEGLECT_AFTER = 110;
 const HOLDING_TAX_INTERVAL = 28;
 
 const NAME_FIRST = ['Aldric', 'Bryn', 'Edda', 'Gorm', 'Hilda', 'Ivar', 'Mira', 'Osric', 'Runa', 'Torsten', 'Ysolde', 'Wulfric', 'Ansel', 'Bera', 'Cedric', 'Dagna', 'Eirik', 'Freya', 'Gareth', 'Hedda', 'Leofric', 'Morwen', 'Njal', 'Orla', 'Piers', 'Quenna', 'Rurik', 'Sigrid', 'Tobin', 'Ulla', 'Viggo', 'Wyn', 'Aelfric', 'Brunhild', 'Cuthbert', 'Dagny', 'Edmund', 'Fenna', 'Godric', 'Hrefna', 'Ingmar', 'Jorunn', 'Ketil', 'Linnet', 'Merek', 'Nesta', 'Odo', 'Pavia', 'Ragna', 'Snorri', 'Thea', 'Ulric', 'Verity', 'Wendel', 'Yara', 'Aeden', 'Bodil', 'Cnut', 'Dagmar', 'Ewan', 'Frida', 'Gunnar', 'Halldora', 'Ivar', 'Jorund', 'Kara', 'Lothar', 'Maren', 'Nori', 'Osk', 'Runa', 'Sven', 'Thora', 'Ulf', 'Vera', 'Wystan'];
 const NAME_EPITHET = ['the Quick', 'the Grey', 'the Wolf', 'the Unbowed', 'the Ashen', 'the Elder', 'the Far-Walked', 'the Keen', 'the Quiet', 'the Forge-Scarred', 'the Star-Called', 'the Heavy-Handed', 'the Raven-Eyed', 'the Hearth-Keeper'];
-const RUNESTONES = [{ x: -6, z: -5 }, { x: 8, z: 17 }, { x: 22, z: -4 }];
+const RUNESTONES = [{ x: -46, z: 34 }, { x: 52, z: 22 }, { x: 10, z: -50 }, { x: -16, z: 4 }];
 
 export const WEAPONS = { club: { name: 'Club', bonus: 1.18 }, axe: { name: 'Flint Axe', bonus: 1.55 }, spear: { name: 'Spear', bonus: 1.7 }, sword: { name: 'Iron Blade', bonus: 2.35 }, bow: { name: 'Long Bow', bonus: 1.5 } };
 
@@ -480,6 +540,7 @@ export class AshenSim {
     this.events = [];
     this.eventId = 0;
     this.era = 0;
+    this.eraTransitions = 0;
     this.structures = [];
     this.structureId = 1;
     this.monoliths = [];
@@ -495,6 +556,18 @@ export class AshenSim {
     this.usedNames = new Set();
     this.feuds = new Set();
     this.feudUntil = new Map();
+    this.diplomacyTension = new Map();
+    this.agentGrid = new SpatialGrid();
+    this.resourceGrid = new SpatialGrid();
+    this.structureGrid = new SpatialGrid();
+    this.animalGrid = new SpatialGrid();
+    this.frontierMarket = null;
+    this.neutralLandmarks = null;
+    this.frontierMarketT = 0;
+    this.frontierBarters = 0;
+    this.truceActive = false;
+    this.truceEndedLogged = false;
+    this.firstHearthLogged = false;
     this.religion = { rites: 0, cult: null, holyWars: 0, festivals: 0, conversions: 0 };
     this.plague = { active: false, infected: 0, deaths: 0, name: null, started: 0 };
     this.famineT = 0;
@@ -576,6 +649,8 @@ export class AshenSim {
       heirId: null, heirBasis: null, heirSince: null, regentId: null, crisis: null,
       alive: true, pop: 0, food: 0, structures: 0, feuds: new Set(), lastSiteCheck: 0,
       doctrine: null, cultName: null, festivalSeason: -1, nextFestivalAt: 0, nextMissionaryAt: 0, conversions: 0,
+      doctrineStressT: 0, doctrineBountyT: 0, lastDoctrineShift: -999, doctrineSignals: null,
+      guardIds: [],
     }));
     this.clanMap = Object.fromEntries(this.clans.map(c => [c.id, c]));
     this.clans.find(c => c.id === 'outlaw').hidden = true;
@@ -583,7 +658,9 @@ export class AshenSim {
     this.spawnInitialWorld();
     this.updateCalendar(0);
     this.updateWeather(0);
+    this.truceActive = this.isTruceOfYears();
     this.log('A Cold Spring', 'Three kin-bands wake beneath the pines with nothing but cold hands and empty bellies. No fire burns yet.', 'world', true);
+    if (this.truceActive) this.log('The Truce of Years', 'By ancient custom the first thirty days of the first year are a Truce of Years. Blades stay sheathed between kin-bands while the clans forage, raise shelter and reach for the First Sparks.', 'politics', false);
   }
 
   // ---------------------------------------------------------------------------
@@ -591,93 +668,136 @@ export class AshenSim {
   // ---------------------------------------------------------------------------
 
   addResource(kind, x, z, amount, regrow) {
-    x = clamp(x, -43, 43); z = clamp(z, -43, 43);
+    x = clamp(x, -WORLD_LIMIT, WORLD_LIMIT); z = clamp(z, -WORLD_LIMIT, WORLD_LIMIT);
     this.resources.push({
       id: this.resources.length + 1, kind, x, z, y: groundHeight(x, z),
       amount, max: amount, alive: amount > 0, regrow: regrow || 0, respawn: 0,
       phase: this.rand() * 6.28, scale: 0.8 + this.rand() * 0.55,
+      region: this.regionOf(x, z),
     });
+  }
+
+  regionOf(x, z) {
+    if (isInNeutralBuffer(x, z, 2)) return 'neutral';
+    let best = null, bestD = Infinity;
+    for (const c of CLAN_DEFS) {
+      if (c.id === 'outlaw') continue;
+      const d = (c.center[0] - x) ** 2 + (c.center[1] - z) ** 2;
+      if (d < bestD) { bestD = d; best = c.id; }
+    }
+    return best || 'wild';
   }
 
   gatherNodes() {
     const r = this.rand;
     this.resources = [];
     const add = (kind, x, z, amount, regrow) => this.addResource(kind, x, z, amount, regrow);
-    const okLand = (x, z, riverGap = 3.1) => Math.hypot(x, z) < 43 && heightAt(x, z) > 0.42 && Math.abs(x - riverX(z)) > riverGap;
-
-    // pine groves and scattered woodland
-    const groves = [[-27, -5, 16], [-29, 16, 12], [-18, -24, 10], [26, 5, 13], [26, 26, 10], [7, -29, 15], [-12, -13, 10], [9, 30, 8], [-6, 27, 7], [34, -10, 7], [-14, 9, 9], [14, 10, 9], [-2, -17, 8], [13, -2, 6], [-13, -6, 6]];
-    for (const [gx, gz, count] of groves) {
+    const okLand = (x, z, riverGap = 3.1) => Math.hypot(x, z) < WORLD_LIMIT - 1.5 && heightAt(x, z) > 0.42 && Math.abs(x - riverX(z)) > riverGap;
+    const cluster = (kind, cx, cz, minR, maxR, nodes, amount, regrow, gap = 3.1, minH = 0.42) => {
       let placed = 0, tries = 0;
-      while (placed < count && tries++ < count * 16) {
-        const a = r() * 6.28, rad = 1.6 + Math.sqrt(r()) * 6.4;
-        const x = gx + Math.cos(a) * rad, z = gz + Math.sin(a) * rad;
-        if (!okLand(x, z, 3.1)) continue;
-        add('tree', x, z, 9 + r() * 3, 52);
+      while (placed < nodes && tries++ < nodes * 18) {
+        const a = r() * 6.28, rad = minR + Math.sqrt(r()) * (maxR - minR);
+        const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+        if (!okLand(x, z, gap) || heightAt(x, z) < minH) continue;
+        add(kind, x, z, amount + r() * 3, regrow);
         placed++;
       }
+    };
+    const clans = CLAN_DEFS.filter(c => c.id !== 'outlaw');
+    // Isolated heartlands: woodland, forage, stone and clay around each clan's hearth.
+    for (const c of clans) {
+      const [cx, cz] = c.center;
+      // groves around the hearth (eastern timber gets denser woodland)
+      const groveCount = c.id === 'ash' ? 9 : 7;
+      for (let i = 0; i < groveCount; i++) {
+        const a = (i / groveCount) * Math.PI * 2 + r() * 0.6, rad = 9 + r() * 22;
+        cluster('tree', cx + Math.cos(a) * rad, cz + Math.sin(a) * rad, 1.2, 5.8, 8 + Math.floor(r() * 4), 9, 52, 3.1);
+      }
+      // scattered trees further out within the clan's territory
+      for (let i = 0; i < 10; i++) {
+        const a = r() * 6.28, rad = 24 + r() * 30;
+        const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+        if (okLand(x, z, 3.4)) add('tree', x, z, 8 + r() * 3, 52);
+      }
+      // berry thickets and grain patches close to the settlement
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + r() * 0.8, rad = 7 + r() * 21;
+        cluster(c.id === 'red' ? 'grain' : 'berry', cx + Math.cos(a) * rad, cz + Math.sin(a) * rad, 0, 2.6, 2 + Math.floor(r() * 2), 10, c.id === 'red' ? 26 : 24, 3.2);
+      }
+      for (let i = 0; i < 3; i++) {
+        const a = r() * 6.28, rad = 8 + r() * 20;
+        cluster('berry', cx + Math.cos(a) * rad, cz + Math.sin(a) * rad, 0, 2.4, 2, 10, 24, 3.2);
+      }
+      // stone near every hearth-ground; northern crags and eastern slopes have extra
+      for (let i = 0; i < 5; i++) {
+        const a = r() * 6.28, rad = 5 + r() * 10;
+        const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+        if (okLand(x, z, 2.4)) add('stone', x, z, 8 + r() * 2, 92);
+      }
     }
-    // scattered trees for foraging walks
-    for (let i = 0; i < 26; i++) {
-      const x = (r() - 0.5) * 82, z = (r() - 0.5) * 82;
+    // Wild woodland between the isolated hearths and around the neutral frontier.
+    for (let i = 0; i < 64; i++) {
+      const x = (r() - 0.5) * (WORLD_LIMIT * 1.9), z = (r() - 0.5) * (WORLD_LIMIT * 1.9);
       if (okLand(x, z, 3.4)) add('tree', x, z, 8 + r() * 3, 52);
     }
-    // berry thickets close to each kin-band
-    const berries = [[-24, 15], [-19, 7], [-27, 6], [16, 16], [23, 10], [20, 4], [-1, -19], [6, -24], [-4, -26], [4, 8], [-12, 2], [13, 25], [-17, -6], [27, 18], [1, 17], [-31, -8], [30, -1], [11, -12]];
-    berries.forEach(([x, z]) => { if (heightAt(x, z) > 0.3) add('berry', x, z, 10 + r() * 4, 24); });
-    [[-22, 18], [18, 20], [3, -17], [-14, 13], [8, 16], [-28, 12], [24, 16], [0, -30], [-21, 4], [12, -16], [26, -2], [-5, 6], [-9, 10], [11, 9], [-5, -7], [3, -3], [7, 2], [-11, -12]].forEach(([x, z]) => { if (heightAt(x, z) > 0.3) add('berry', x, z, 10 + r() * 4, 24); });
-    // grain patches
-    const grains = [[1, 11], [5, 5], [-10, 1], [11, 22], [17, 29], [-17, -9], [22, 8], [-3, -14], [28, -10], [-24, 3], [8, -9], [16, 21]];
-    grains.forEach(([x, z]) => { if (heightAt(x, z) > 0.35) add('grain', x, z, 8 + r() * 3, 26); });
-    [[-6, 22], [20, -2], [-20, -18], [4, -6], [16, 6], [-15, 24], [25, 20], [-28, 18], [6, 1], [-5, -2], [12, 11], [-12, 1]].forEach(([x, z]) => { if (heightAt(x, z) > 0.35) add('grain', x, z, 8 + r() * 3, 26); });
-    // clay on the banks of the river
-    [-27, -15, -3, 9, 21, 31].forEach(zz => {
+    for (let i = 0; i < 26; i++) {
+      const x = (r() - 0.5) * (WORLD_LIMIT * 1.85), z = (r() - 0.5) * (WORLD_LIMIT * 1.85);
+      if (okLand(x, z, 3.1)) add(r() < 0.55 ? 'berry' : 'grain', x, z, 10 + r() * 3, 25);
+    }
+    // clay along the winding river banks across the whole expanded valley
+    for (let zz = -96; zz <= 96; zz += 12) {
       for (const side of [-1, 1]) {
-        if (r() < 0.25) continue;
-        const x = riverX(zz) + side * (2.7 + r() * 0.6), z = zz + (r() - 0.5) * 3;
-        if (Math.hypot(x, z) < 42) add('clay', x, z, 7 + r() * 2, 74);
-      }
-    });
-    // stone around every hearth-ground plus the northern crags
-    for (const c of CLAN_DEFS.slice(0, 3)) {
-      for (let i = 0; i < 3; i++) {
-        const a = r() * 6.28, rad = 4.5 + r() * 3.4;
-        const x = c.center[0] + Math.cos(a) * rad, z = c.center[1] + Math.sin(a) * rad;
-        if (heightAt(x, z) > 0.4) add('stone', x, z, 8 + r() * 2, 92);
+        if (r() < 0.24) continue;
+        const x = riverX(zz) + side * (3.3 + r() * 0.8), z = zz + (r() - 0.5) * 4;
+        if (Math.hypot(x, z) < WORLD_LIMIT - 2 && heightAt(x, z) > 0.15) add('clay', x, z, 7 + r() * 2, 74);
       }
     }
+    // northern crags: stone and iron lodes
+    for (let i = 0; i < 14; i++) {
+      const a = r() * 6.28, rad = r() * 18;
+      const x = NORTHERN_CRAGS.x + Math.cos(a) * rad, z = NORTHERN_CRAGS.z + Math.sin(a) * rad;
+      if (okLand(x, z, 3.2) && heightAt(x, z) > 0.55) add('stone', x, z, 10 + r() * 3, 92);
+    }
+    for (let i = 0; i < 11; i++) {
+      const a = r() * 6.28, rad = r() * 15;
+      const x = NORTHERN_CRAGS.x + Math.cos(a) * rad, z = NORTHERN_CRAGS.z + Math.sin(a) * rad;
+      if (okLand(x, z, 3.2) && heightAt(x, z) > 0.62) add('iron', x, z, 7 + r() * 2, 170);
+    }
+    for (const [ix, iz] of [[56, 10], [50, -18], [70, 24], [-12, -50], [24, -54]]) {
+      if (okLand(ix, iz, 3.2)) add('iron', ix, iz, 6 + r() * 2, 170);
+    }
+    // extra grain and berry patches across the south-west plains
     for (let i = 0; i < 8; i++) {
-      const a = r() * 6.28, rad = r() * 8;
-      const x = 24 + Math.cos(a) * rad, z = -22 + Math.sin(a) * rad;
-      if (okLand(x, z, 3.2)) add('stone', x, z, 10 + r() * 3, 92);
+      const a = r() * 6.28, rad = 12 + r() * 34;
+      const x = -58 + Math.cos(a) * rad, z = 46 + Math.sin(a) * rad;
+      if (okLand(x, z, 3.2)) add(r() < 0.6 ? 'grain' : 'berry', x, z, 9 + r() * 3, 26);
     }
-    // iron in the north-east crags
-    for (let i = 0; i < 7; i++) {
-      const a = r() * 6.28, rad = r() * 7.5;
-      const x = 27 + Math.cos(a) * rad, z = -25 + Math.sin(a) * rad;
-      if (Math.hypot(x, z) < 43 && heightAt(x, z) > 0.6) add('iron', x, z, 7 + r() * 2, 170);
-    }
-    add('iron', 17.5, -24.5, 7, 170);
-    add('iron', 20, -20, 6, 170);
-    add('iron', -8, -16, 7, 170);
-    add('iron', 12, -8, 6, 170);
-    // neutral rune-carved standing stones
+    // neutral stone circle rune-carved standing stones
     RUNESTONES.forEach((s, i) => {
-      const rn = { id: this.resources.length + 1, kind: 'runestone', x: s.x, z: s.z, y: groundHeight(s.x, s.z), amount: Infinity, max: Infinity, alive: true, regrow: 0, respawn: 0, phase: i * 2.1, scale: 1, index: i };
+      const rn = { id: this.resources.length + 1, kind: 'runestone', x: s.x, z: s.z, y: groundHeight(s.x, s.z), amount: Infinity, max: Infinity, alive: true, regrow: 0, respawn: 0, phase: i * 2.1, scale: 1, index: i, region: this.regionOf(s.x, s.z) };
       this.resources.push(rn);
     });
     this.runestones = this.resources.filter(r => r.kind === 'runestone');
-    // wild beasts
+    // wild beasts across the expanded valley, with local herds around each heartland
     this.animals = [];
-    for (let i = 0; i < 16; i++) this.spawnAnimal();
+    for (let i = 0; i < 30; i++) this.spawnAnimal();
+    for (const c of clans) {
+      for (let i = 0; i < 5; i++) this.spawnAnimal(c.center[0], c.center[1], 14, 36);
+    }
   }
 
-  spawnAnimal() {
+  spawnAnimal(cx = null, cz = null, minR = 10, maxR = WORLD_LIMIT - 18) {
     let x = 0, z = 0, tries = 0;
     do {
-      const a = this.rand() * 6.28, rad = 8 + this.rand() * 32;
-      x = Math.cos(a) * rad; z = Math.sin(a) * rad; tries++;
-    } while (tries < 30 && (heightAt(x, z) < 0.45 || Math.abs(x - riverX(z)) < 3.4));
+      if (cx != null && cz != null) {
+        const a = this.rand() * 6.28, rad = minR + this.rand() * (maxR - minR);
+        x = cx + Math.cos(a) * rad; z = cz + Math.sin(a) * rad;
+      } else {
+        const a = this.rand() * 6.28, rad = minR + this.rand() * (maxR - minR);
+        x = Math.cos(a) * rad; z = Math.sin(a) * rad;
+      }
+      tries++;
+    } while (tries < 40 && (Math.hypot(x, z) > WORLD_LIMIT - 1 || heightAt(x, z) < 0.45 || isWater(x, z) || Math.abs(x - riverX(z)) < 3.4));
     const roll = this.rand();
     const kind = roll < 0.46 ? 'boar' : roll < 0.78 ? 'deer' : 'ox';
     const hp = kind === 'ox' ? 78 : kind === 'boar' ? 42 : 30;
@@ -762,6 +882,9 @@ export class AshenSim {
       unitType: null, royalTroop: false, clanRole: null, herderOf: null,
       warbandId: null, warbandRole: null, shield: false,
       mootId: null, exiled: false, robberies: 0, festivalId: null, festivalRole: null, missionary: null,
+      guardHolding: null, guardPost: null,
+      neuralImprints: { veteran: 0, zealot: 0 }, neuralTraits: [],
+      lastVeteranImprint: -999, lastZealotImprint: -999, famineStruck: false, severeFamineT: 0,
       action: 'idle', target: null, targetPoint: null, targetKey: null, order: null,
       thinkTimer: r() * 0.7, actionTimer: r() * 0.8, attackCd: 0, mateCd: 2 + r() * 8,
       pendingReward: 0, lastReward: 0, totalReward: 0, dopamine: 0, explore: 0.22,
@@ -779,11 +902,11 @@ export class AshenSim {
   }
 
   spawnInitialWorld() {
-    // 12 blank-slate kin per band (mixed sexes, three of them young)
+    // Exactly 12 blank-slate kin per clan at isolated hearths: 36 souls total, capped at 64.
     for (const clan of this.clans) {
       if (clan.hidden) continue;
       const r = this.rand;
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < START_POP_PER_CLAN; i++) {
         const sex = i % 2 === 0 ? 'f' : 'm';
         const age = i >= 10 ? 8 + r() * 3 : 15 + r() * 8;
         const ang = r() * 6.28, rad = 1.2 + r() * 3.1;
@@ -801,6 +924,15 @@ export class AshenSim {
     }
     this.assignChiefs(true);
     this.setupHoldings();
+    this.setupNeutralFrontier();
+    this.assignInitialStonefordGuard();
+    for (const c of this.clans) {
+      let pop = 0, food = 0, structures = 0;
+      for (const a of this.agents) if (!a.dead && a.clan === c.id) { pop++; food += a.inv.food; }
+      for (const s of this.structures) if (s.clan === c.id && s.built) structures++;
+      c.pop = pop; c.food = Math.round(food); c.structures = structures;
+    }
+    this.rebuildSpatialGrids();
   }
 
   placeMarketStall(clan) {
@@ -809,7 +941,7 @@ export class AshenSim {
     for (let tries = 0; tries < 90; tries++) {
       const a = r() * 6.28, rad = 5.6 + r() * 2.6;
       const x = clan.center[0] + Math.cos(a) * rad, z = clan.center[1] + Math.sin(a) * rad;
-      if (Math.hypot(x, z) > 40 || heightAt(x, z) < 0.5 || isWater(x, z)) continue;
+      if (Math.hypot(x, z) > WORLD_LIMIT - 3 || heightAt(x, z) < 0.5 || isWater(x, z)) continue;
       if (this.structures.some(s => s.clan === clan.id && Math.hypot(s.x - x, s.z - z) < 4.2)) continue;
       if (this.resources.some(n => (n.kind === 'tree' || n.kind === 'stone' || n.kind === 'iron' || n.kind === 'clay' || n.kind === 'runestone') && Math.hypot(n.x - x, n.z - z) < 2.4)) continue;
       spot = { x, z };
@@ -822,6 +954,41 @@ export class AshenSim {
     };
     this.structures.push(s);
     return s;
+  }
+
+  setupNeutralFrontier() {
+    if (this.neutralLandmarks) return;
+    const mk = (type, x, z, extra = {}) => {
+      const s = {
+        id: this.structureId++, type, clan: 'neutral', neutral: true, owner: 'neutral',
+        x, z, y: groundHeight(x, z), needs: {}, have: {}, built: true, progress: 1, version: 1,
+        createdAt: this.time, workers: new Set(), near: null, ...extra,
+      };
+      this.structures.push(s);
+      return s;
+    };
+    const bridge = mk('bridge', RIVER_CROSSING.x, RIVER_CROSSING.z, { bridgeAxis: 'x' });
+    const market = mk('frontier_market', FRONTIER_MARKET_POS.x, FRONTIER_MARKET_POS.z);
+    const circle = mk('stone_circle', NEUTRAL_STONE_CIRCLE_POS.x, NEUTRAL_STONE_CIRCLE_POS.z);
+    this.neutralLandmarks = { bridgeId: bridge.id, marketId: market.id, circleId: circle.id };
+    this.frontierMarket = {
+      structureId: market.id, x: market.x, z: market.z, radius: 9.5,
+      stock: { flint: 9, timber: 9, grain: 16, iron: 4, hide: 4 },
+      trades: 0, lastTradeAt: -999, lastClan: null,
+    };
+    this.frontierBarters = 0;
+  }
+
+  rebuildSpatialGrids() {
+    this.agentGrid.clear(); this.structureGrid.clear(); this.animalGrid.clear();
+    for (const a of this.agents) if (!a.dead) this.agentGrid.insert(a, a.x, a.z);
+    if (this.resourceGridCount !== this.resources.length) {
+      this.resourceGrid.clear();
+      for (const r of this.resources) this.resourceGrid.insert(r, r.x, r.z);
+      this.resourceGridCount = this.resources.length;
+    }
+    for (const s of this.structures) this.structureGrid.insert(s, s.x, s.z);
+    for (const an of this.animals) if (an.alive) this.animalGrid.insert(an, an.x, an.z);
   }
 
   clanMarket(clanId) {
@@ -849,6 +1016,26 @@ export class AshenSim {
     this.milestones.add(key);
     fn();
     return true;
+  }
+
+  isTruceOfYears() {
+    return this.year === 1 && this.day >= 1 && this.day <= TRUCE_DAYS;
+  }
+
+  updateTruceState(dt) {
+    const active = this.isTruceOfYears();
+    if (this.truceActive && !active && !this.truceEndedLogged) {
+      this.truceEndedLogged = true;
+      this.log('The Truce of Years Ends', 'The thirtieth day closes and the Truce of Years is at an end. Old oaths survive, but the clans now watch their borders with wary eyes.', 'politics', true);
+    }
+    this.truceActive = active;
+    if (this.diplomacyTension && this.diplomacyTension.size) {
+      for (const [key, value] of [...this.diplomacyTension]) {
+        const next = value - dt * 0.0015;
+        if (next <= 0) this.diplomacyTension.delete(key);
+        else this.diplomacyTension.set(key, next);
+      }
+    }
   }
 
   updateCalendar(dt) {
@@ -912,14 +1099,19 @@ export class AshenSim {
     return `${this.season} · ${tod}`;
   }
 
-  eraInfo() {
+  eraInfo(silent = false) {
     let era = 0;
     if (this.knows.has('fire')) era = 1;
     if (this.knows.has('tools')) era = 2;
     if (this.knows.has('farming') || this.knows.has('pottery') || this.knows.has('hunting')) era = 3;
     if (this.knows.has('smelting') || this.knows.has('forging')) era = 4;
-    if (this.knows.has('warband') || this.structures.some(s => s.type === 'keep' && s.built)) era = 5;
+    if (this.knows.has('warband') || this.structures.some(s => s.type === 'keep' && s.built && !s.neutral)) era = 5;
+    const prev = this.era;
     this.era = era;
+    if (!silent && era > prev && this.time > 0) {
+      this.eraTransitions = (this.eraTransitions || 0) + 1;
+      this.log(`Era Transition — ${ERA_NAMES[era]}`, `The valley passes into a new age: ${ERA_NAMES[era]}. New works, crafts and ambitions follow the discovery, and every clan feels the change in the air.`, 'discovery', true);
+    }
     return { era, name: ERA_NAMES[era] };
   }
 
@@ -931,6 +1123,43 @@ export class AshenSim {
       this.spikeFor = agent.id;
       this.lastSpikeAt = this.time;
     }
+  }
+
+  imprintNeuralMemory(agent, kind = 'veteran') {
+    if (!agent || agent.dead || !agent.brain || !agent.brain.b1) return false;
+    if (!agent.neuralImprints) agent.neuralImprints = { veteran: 0, zealot: 0 };
+    if (!Array.isArray(agent.neuralTraits)) agent.neuralTraits = [];
+    const count = agent.neuralImprints[kind] || 0;
+    if (count >= 3) return false;
+    const patterns = {
+      veteran: [0.62, -0.28, 0.48, -0.66, 0.78, 0.36, 0.28, 0.52, -0.18, 0.58],
+      zealot: [-0.36, 0.66, -0.46, 0.58, -0.18, -0.56, 0.38, 0.48, 0.66, -0.28],
+    };
+    const pattern = patterns[kind] || patterns.veteran;
+    const amp = kind === 'veteran' ? 0.09 : 0.095;
+    // Permanent bias on all 10 recurrent hidden nodes.
+    for (let i = 0; i < agent.brain.b1.length; i++) {
+      agent.brain.b1[i] = clamp(agent.brain.b1[i] + pattern[i % pattern.length] * amp, -3.2, 3.2);
+    }
+    agent.neuralImprints[kind] = count + 1;
+    const label = kind === 'veteran' ? 'Veteran' : 'Zealot';
+    if (!agent.neuralTraits.includes(label)) agent.neuralTraits.push(label);
+    if (kind === 'veteran') agent.lastVeteranImprint = this.time;
+    else agent.lastZealotImprint = this.time;
+    agent.lastImprintKind = kind;
+    return true;
+  }
+
+  onCombatSurvival(agent, foe = null) {
+    if (!agent || agent.dead) return false;
+    if (this.time - (agent.lastVeteranImprint ?? -999) < 18) return false;
+    return this.imprintNeuralMemory(agent, 'veteran');
+  }
+
+  onFamineSurvival(agent) {
+    if (!agent || agent.dead) return false;
+    if (this.time - (agent.lastZealotImprint ?? -999) < 18) return false;
+    return this.imprintNeuralMemory(agent, 'zealot');
   }
 
   // ---------------------------------------------------------------------------
@@ -978,7 +1207,7 @@ export class AshenSim {
     const free = [], fallback = [];
     for (const a of this.agents) {
       if (a.dead || a.clan !== clanId || a.age < 16) continue;
-      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf || a.mootId || a.festivalId || a.missionary) continue;
+      if (a.id === clan.leaderId || a.id === clan.heirId || a.id === clan.regentId || a.royalTroop || a.lordOf || a.mootId || a.festivalId || a.missionary || a.guardHolding) continue;
       if (a.clanRole === 'herder' && a.herderOf !== corralId) continue;
       if (a.warbandId) { fallback.push(a); continue; }
       free.push(a);
@@ -989,23 +1218,12 @@ export class AshenSim {
   }
 
   canSeeNearest(agent, kind, maxDist = 60) {
-    let best = null, bestD = maxDist * maxDist;
-    for (const n of this.resources) {
-      if (n.kind !== kind || !n.alive || n.amount <= 0.05) continue;
-      const d = (n.x - agent.x) ** 2 + (n.z - agent.z) ** 2;
-      if (d < bestD) { bestD = d; best = n; }
-    }
-    return best;
+    return this.resourceGrid.nearest(agent.x, agent.z, maxDist, n => n.kind === kind && n.alive && n.amount > 0.05);
   }
 
   nearestFood(agent, maxDist = 60) {
-    let best = null, bestD = maxDist * maxDist;
-    for (const n of this.resources) {
-      if (!n.alive || n.amount <= 0.05) continue;
-      if (n.kind !== 'berry' && n.kind !== 'grain') continue;
-      const d = (n.x - agent.x) ** 2 + (n.z - agent.z) ** 2;
-      if (d < bestD) { bestD = d; best = n; }
-    }
+    let best = this.resourceGrid.nearest(agent.x, agent.z, maxDist, n => n.alive && n.amount > 0.05 && (n.kind === 'berry' || n.kind === 'grain'));
+    let bestD = best ? (best.x - agent.x) ** 2 + (best.z - agent.z) ** 2 : maxDist * maxDist;
     for (const s of this.structures) {
       if (!s.built || s.type !== 'farm') continue;
       const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
@@ -1070,7 +1288,7 @@ export class AshenSim {
       let ok = true;
       if (t.context === 'fire') ok = this.nearStructure(agent, ['campfire', 'forge', 'kiln'], 7);
       else if (t.context === 'kiln') ok = this.nearStructure(agent, ['kiln', 'forge'], 8);
-      else if (t.context === 'river') ok = Math.abs(agent.x - riverX(agent.z)) < 7.5;
+      else if (t.context === 'river') ok = this.worldNearestWater(agent.x, agent.z) < 80;
       else if (t.context === 'stone') ok = this.nearestRune(agent, 8) != null;
       else if (t.context === 'social') ok = this.nearClanmates(agent, 6, 1) >= 1 && this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 9);
       if (!ok) continue;
@@ -1099,12 +1317,13 @@ export class AshenSim {
   }
 
   nearStructure(agent, types, maxDist) {
-    for (const s of this.structures) {
-      if (!s.built || !types.includes(s.type)) continue;
+    let best = null, bestD = maxDist * maxDist;
+    this.structureGrid.forEachNear(agent.x, agent.z, maxDist, (s) => {
+      if (!s.built || !types.includes(s.type)) return;
       const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
-      if (d < maxDist * maxDist) return s;
-    }
-    return null;
+      if (d < bestD) { bestD = d; best = s; }
+    });
+    return best;
   }
 
   nearestRune(agent, maxDist) {
@@ -1117,17 +1336,24 @@ export class AshenSim {
       const d = (m.x - agent.x) ** 2 + (m.z - agent.z) ** 2;
       if (d < bestD) { bestD = d; best = m; }
     }
+    for (const s of this.structures) {
+      if (!s.built || s.type !== 'stone_circle') continue;
+      const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = { x: s.x, z: s.z, y: s.y, kind: 'stone_circle', alive: true, amount: Infinity, max: Infinity, structureId: s.id, neutral: true };
+      }
+    }
     return best;
   }
 
   nearClanmates(agent, radius, excludeSelf = 1) {
     let count = 0;
-    for (const o of this.agents) {
-      if (o === agent || o.dead) continue;
-      if (o.clan !== agent.clan) continue;
+    this.agentGrid.forEachNear(agent.x, agent.z, radius, (o) => {
+      if (o === agent || o.dead || o.clan !== agent.clan) return;
       const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
       if (d < radius * radius) count++;
-    }
+    });
     return Math.max(0, count - (excludeSelf ? 1 : 0));
   }
 
@@ -1164,6 +1390,12 @@ export class AshenSim {
       this.log(meta.title, `${meta.text} (${clan.name})`, 'build', true);
       if (s.type === 'keep') this.log('Iron Crown Rising', 'Mortared stone now overlooks the valley. Whoever commands the keep commands the roads.', 'build', true);
     });
+    if (s.type === 'campfire') {
+      this.first('first_hearth', () => {
+        this.firstHearthLogged = true;
+        this.log('First Hearth Lit', `${clan.name} kindles the first hearth of the valley. Its light gathers the kin-band, keeps the dark at arm’s length, and marks the beginning of settled life.`, 'build', true);
+      });
+    }
     for (const a of this.agents) {
       if (a.dead || a.clan !== s.clan) continue;
       const d = (a.x - s.x) ** 2 + (a.z - s.z) ** 2;
@@ -1193,7 +1425,8 @@ export class AshenSim {
   }
 
   siteIsFree(x, z, radius, clanId) {
-    if (Math.hypot(x, z) > 42.5) return false;
+    if (Math.hypot(x, z) > WORLD_LIMIT - 1.5) return false;
+    if (isInNeutralBuffer(x, z, 2)) return false;
     if (heightAt(x, z) < 0.5) return false;
     for (const s of this.structures) {
       if (s.clan === clanId) continue;
@@ -1221,7 +1454,7 @@ export class AshenSim {
         const a = r() * 6.28, rad = 5 + r() * 17;
         const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
         const gap = Math.abs(x - riverX(z));
-        if (gap < 3.6 || gap > 9.5 || !this.siteIsFree(x, z, radius, clan.id)) continue;
+        if (gap < 3.6 || !this.siteIsFree(x, z, radius, clan.id)) continue;
         const score = rad + gap * 0.5;
         if (score < bestScore) { bestScore = score; best = { x, z }; }
       }
@@ -1293,14 +1526,23 @@ export class AshenSim {
     if (!b || b.dead || a === b) return false;
     if (a.clan === b.clan) return false;
     if (a.clan === 'outlaw' || b.clan === 'outlaw') return true;
+    if (this.isTruceOfYears()) return false;
     const key = [a.clan, b.clan].sort().join('|');
     return this.feuds.has(key);
   }
-  setFeud(a, b, on) {
+  setFeud(a, b, on, opts = {}) {
     const key = [a, b].sort().join('|');
     if (on) {
-      if (!this.feuds.has(key)) this.feudUntil.set(key, this.time + 30 + this.rand() * 35);
+      const fresh = !this.feuds.has(key);
+      if (fresh) this.feudUntil.set(key, this.time + 30 + this.rand() * 35);
       this.feuds.add(key);
+      if (fresh && !opts.quiet && a !== 'outlaw' && b !== 'outlaw') {
+        const ca = this.clanMap[a], cb = this.clanMap[b];
+        if (ca && cb) {
+          this.clanFeudsDeclared = (this.clanFeudsDeclared || 0) + 1;
+          this.log('Clan Feud Declared', `The ${ca.name} and the ${cb.name} are locked in a declared feud. Old grievances harden into raids, and blood will be answered with blood until the quarrel cools.`, 'war', true);
+        }
+      }
     } else {
       this.feuds.delete(key);
       this.feudUntil.delete(key);
@@ -1321,53 +1563,125 @@ export class AshenSim {
     }
   }
 
+  noteBorderIncident(aClan, bClan, amount = 0.12) {
+    if (!aClan || !bClan || aClan === bClan || aClan === 'outlaw' || bClan === 'outlaw') return;
+    const key = [aClan, bClan].sort().join('|');
+    this.diplomacyTension.set(key, clamp((this.diplomacyTension.get(key) || 0) + amount, 0, 1.2));
+  }
+
+  clanTerritoryPoints(clan) {
+    const pts = [{ x: clan.center[0], z: clan.center[1] }];
+    for (const h of this.holdings || []) if (h.ownerClan === clan.id) pts.push({ x: h.x, z: h.z });
+    for (const s of this.structures || []) if (s.built && s.clan === clan.id) pts.push({ x: s.x, z: s.z });
+    return pts;
+  }
+
+  clanNeutralPresence(clanId) {
+    let n = 0;
+    const r = NEUTRAL_BUFFER_RADIUS + 8;
+    for (const a of this.agents) {
+      if (a.dead || a.clan !== clanId) continue;
+      if (Math.hypot(a.x - NEUTRAL_CENTER.x, a.z - NEUTRAL_CENTER.z) <= r) n++;
+    }
+    return n;
+  }
+
+  diplomacyMetrics(a, b) {
+    if (!a || !b) return null;
+    const key = [a.id, b.id].sort().join('|');
+    const relation = this.relationOf(a.id, b.id);
+    const feud = this.feuds.has(key);
+    const pact = this.hasTradePact(a.id, b.id);
+    const ptsA = this.clanTerritoryPoints(a), ptsB = this.clanTerritoryPoints(b);
+    let minD = WORLD_RADIUS * 2;
+    for (const p of ptsA) for (const q of ptsB) {
+      const d = Math.hypot(p.x - q.x, p.z - q.z);
+      if (d < minD) minD = d;
+    }
+    const borderProx = clamp01(1 - minD / 120);
+    const neutralA = this.clanNeutralPresence(a.id), neutralB = this.clanNeutralPresence(b.id);
+    const neutralContest = clamp01(Math.min(neutralA / 3, neutralB / 3));
+    const tension = this.diplomacyTension.get(key) || 0;
+    const doctrineClash = !!(a.doctrine && b.doctrine && a.doctrine !== b.doctrine);
+    const borderFriction = clamp01(borderProx * 0.4 + neutralContest * 0.25 + (feud ? 0.65 : 0) + (doctrineClash ? 0.18 : 0) + tension);
+    const bookA = this.tradeBook.get(a.id), bookB = this.tradeBook.get(b.id);
+    let deficitOverlap = 0, totalNeed = 0;
+    if (bookA && bookB) {
+      for (const g of TRADE_GOODS) {
+        const da = bookA.deficit?.[g] || 0, db = bookB.deficit?.[g] || 0;
+        const na = bookA.need?.[g] || 1, nb = bookB.need?.[g] || 1;
+        deficitOverlap += Math.min(da, db);
+        totalNeed += Math.max(1, na, nb);
+      }
+    }
+    const sharedScarcity = clamp01((deficitOverlap / Math.max(1, totalNeed)) * 1.6);
+    const resourceCompetition = clamp01(sharedScarcity + neutralContest * 0.2);
+    let score = 50 + (relation - 50) * 0.4 + (pact ? 28 : 0) - (feud ? 45 : 0) - borderFriction * 24 - resourceCompetition * 20;
+    if (this.isTruceOfYears()) score += 6;
+    score = clamp(score, 0, 100);
+    const stance = score >= 68 ? 'Allied' : score <= 34 ? 'Hostile' : 'Neutral';
+    const notes = [];
+    if (feud) notes.push('Active feud');
+    if (pact) notes.push('Trade pact');
+    if (doctrineClash) notes.push('Doctrine clash');
+    if (borderFriction > 0.24) notes.push('Border friction');
+    if (resourceCompetition > 0.24) notes.push('Resource rivalry');
+    if (!notes.length) notes.push('Quiet frontier');
+    return {
+      key, a: a.id, b: b.id, aName: a.name, bName: b.name, aTint: a.tint, bTint: b.tint,
+      stance, score: Math.round(score), relation: Math.round(relation),
+      borderFriction: Math.round(borderFriction * 100), resourceCompetition: Math.round(resourceCompetition * 100),
+      feud, pact, borderDistance: Math.round(minD), note: notes.join(' · '),
+    };
+  }
+
+  diplomacyReport() {
+    const clans = this.clans.filter(c => c.id !== 'outlaw' && !c.hidden && c.pop > 0);
+    const pairs = [];
+    for (let i = 0; i < clans.length; i++) for (let j = i + 1; j < clans.length; j++) {
+      const m = this.diplomacyMetrics(clans[i], clans[j]);
+      if (m) pairs.push(m);
+    }
+    return {
+      truce: this.isTruceOfYears(),
+      day: this.day,
+      truceDaysLeft: this.isTruceOfYears() ? Math.max(0, TRUCE_DAYS - this.day + 1) : 0,
+      pairs,
+    };
+  }
+
   nearestHostile(agent, maxDist) {
     const sanctuaryLaw = this.hasLaw('shrine_sanctuary');
     if (sanctuaryLaw && this.inSanctuary(agent)) return null;
     let best = null, bestAdult = null, bestD = maxDist * maxDist, bestAD = maxDist * maxDist;
-    for (const o of this.agents) {
-      if (o.dead || o === agent) continue;
-      if (sanctuaryLaw && this.inSanctuary(o)) continue;
-      if (!this.isHostile(agent, o) && !(o.action === 'attack' && o.target === agent)) continue;
+    this.agentGrid.forEachNear(agent.x, agent.z, maxDist, (o) => {
+      if (o.dead || o === agent) return;
+      if (sanctuaryLaw && this.inSanctuary(o)) return;
+      if (!this.isHostile(agent, o) && !(o.action === 'attack' && o.target === agent)) return;
       const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
       if (d < bestD) { bestD = d; best = o; }
       if (o.age >= 15 && d < bestAD) { bestAD = d; bestAdult = o; }
-    }
+    });
     return bestAdult || best;
   }
 
   nearestAnimal(agent, maxDist) {
-    let best = null, bestD = maxDist * maxDist;
-    for (const an of this.animals) {
-      if (!an.alive) continue;
-      const d = (an.x - agent.x) ** 2 + (an.z - agent.z) ** 2;
-      if (d < bestD) { bestD = d; best = an; }
-    }
-    return best;
+    return this.animalGrid.nearest(agent.x, agent.z, maxDist, an => an.alive);
   }
 
   nearestClanmate(agent, maxDist, preferMate = false) {
-    let best = null, bestD = maxDist * maxDist;
-    for (const o of this.agents) {
-      if (o.dead || o === agent || o.clan !== agent.clan) continue;
+    return this.agentGrid.nearest(agent.x, agent.z, maxDist, (o) => {
+      if (o.dead || o === agent || o.clan !== agent.clan) return false;
       if (preferMate) {
-        if (o.sex === agent.sex || o.age < 16 || agent.age < 16 || o.mateCd > 0 || agent.mateCd > 0) continue;
+        if (o.sex === agent.sex || o.age < 16 || agent.age < 16 || o.mateCd > 0 || agent.mateCd > 0) return false;
       }
-      const d = (o.x - agent.x) ** 2 + (o.z - agent.z) ** 2;
-      if (d < bestD) { bestD = d; best = o; }
-    }
-    return best;
+      return true;
+    });
   }
 
   nearestHarvestable(x, z, maxDist = 3) {
     const harvest = { tree: 1, stone: 1, iron: 1, clay: 1, berry: 1, grain: 1 };
-    let best = null, bestD = maxDist * maxDist;
-    for (const r of this.resources) {
-      if (!harvest[r.kind] || !r.alive || r.amount <= 0.05) continue;
-      const d = (r.x - x) ** 2 + (r.z - z) ** 2;
-      if (d < bestD) { bestD = d; best = r; }
-    }
-    return best;
+    return this.resourceGrid.nearest(x, z, maxDist, r => harvest[r.kind] && r.alive && r.amount > 0.05);
   }
 
   nearestUnbuiltSite(x, z, maxDist = 6) {
@@ -1653,20 +1967,17 @@ export class AshenSim {
   worldNearestWater(x, z) { return Math.abs(x - riverX(z)); }
 
   sense(agent) {
+    const truce = this.isTruceOfYears();
     const food = this.nearestFood(agent, 28);
     const wood = this.canSeeNearest(agent, 'tree', 26);
     const stone = this.canSeeNearest(agent, 'stone', 26);
     const ore = this.canSeeNearest(agent, 'iron', 26);
-    const threat = this.nearestHostile(agent, 13);
+    const threat = truce ? null : this.nearestHostile(agent, 13);
     const mate = this.nearestClanmate(agent, 16, true);
     const home = this.clanOf(agent);
     const homeD = home ? Math.hypot(agent.x - home.center[0], agent.z - home.center[1]) : 30;
     const waterD = this.worldNearestWater(agent.x, agent.z);
-    let crowd = 0;
-    for (const o of this.agents) {
-      if (o.dead || o === agent) continue;
-      if ((o.x - agent.x) ** 2 + (o.z - agent.z) ** 2 < 20) crowd++;
-    }
+    const crowd = this.agentGrid.countNear(agent.x, agent.z, 4.5, o => !o.dead && o !== agent);
     const prox = (obj, range) => obj ? clamp(1 - Math.sqrt((obj.x - agent.x) ** 2 + (obj.z - agent.z) ** 2) / range, 0, 1) : 0;
     const inputs = new Float32Array(BRAIN_IN);
     inputs[0] = agent.hunger / 100;
@@ -1681,7 +1992,7 @@ export class AshenSim {
     inputs[9] = prox(wood, 26);
     inputs[10] = prox(stone, 26);
     inputs[11] = prox(ore, 26);
-    inputs[12] = prox(threat, 13);
+    inputs[12] = truce ? 0 : prox(threat, 13);
     inputs[13] = clamp(1 - waterD / 12, 0, 1);
     inputs[14] = clamp(1 - homeD / 26, 0, 1);
     inputs[15] = this.nightFactor;
@@ -1719,7 +2030,7 @@ export class AshenSim {
       let ctx = true;
       if (t.context === 'fire') ctx = nearFire;
       else if (t.context === 'kiln') ctx = this.nearStructure(agent, ['kiln', 'forge'], 7) != null;
-      else if (t.context === 'river') ctx = s.waterD < 7;
+      else if (t.context === 'river') ctx = s.waterD < 80;
       else if (t.context === 'stone') ctx = this.nearestRune(agent, 8) != null;
       else if (t.context === 'social') ctx = this.nearClanmates(agent, 6) >= 1 && this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 9) != null;
       if (ctx) { craftChance = 1; break; }
@@ -1734,16 +2045,32 @@ export class AshenSim {
     const exileNear = this.hasLaw('exile_outlaws') && agent.clan === 'outlaw' && !inSanctuary ? this.nearestClanSettlement(agent, 11) : null;
     const bloodDoc = this.doctrineOf(agent) === 'blood_sacrifice';
     const clanFest = this.festivalForClan(agent.clan);
-    return [
+    const frontierPull = this.frontierMarket && agent.clan !== 'outlaw' && (inv.wood > 1.2 || inv.stone > 1.2) ? 0.36 : 0;
+    const bias = [
       hungry * 1.35 + (inv.food < 1 ? 0.45 : 0) + (s.food ? 0.42 : 0) + 0.14 + (agent.hunger > 70 ? 0.35 : 0), // forage
       (siteMissingGather ? 0.4 : 0) + (site && site.type === 'campfire' ? 0.3 : 0) + (missingMats ? 0.62 : 0) + (agent.greed / 100) * 0.2 + (hasSiteMats ? 0.24 : 0) + 0.1, // gather
       cold * 0.52 + tired * 0.34 + (1 - agent.health / 100) * 0.24 + (nearFire ? 0.5 : 0.04) + (hasFireOwn && !nearFire ? 0.12 : 0) - (hungry > 0.62 ? 0.45 : 0) + sick * 0.15, // rest
-      (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0) + marketPull + (clanFest ? 0.85 : 0), // socialize
+      (1 - agent.fear / 100) * 0.18 + agent.genome.sociability * 0.32 + (s.mate ? 0.58 : 0) + (runeNear && this.knows.has('fire') ? 0.35 : 0) + (this.nearStructure(agent, ['campfire', 'workshop', 'shrine'], 7) ? 0.22 : 0) + marketPull + (clanFest ? 0.85 : 0) + frontierPull, // socialize
       (site ? 0.86 : 0) + (hasSiteMats ? 0.6 : 0) + (siteNeed && inv.wood + inv.stone + inv.iron + inv.clay > 0 ? 0.28 : 0) + (agent.loyalty / 100 * 0.08) + (cold > 0.35 && site ? 0.12 : 0) + (site && site.type === 'campfire' ? 0.75 : 0), // build
       craftChance * 0.82 + (hasGearMats ? 0.3 : 0) + agent.genome.curiosity * 0.2 + (nearFire ? 0.08 : 0) + 0.06, // craft
       aggr * 0.62 + agent.dominance / 100 * 0.26 + (s.threat ? 0.45 : 0) + (agent.weapon ? 0.22 : 0) + (hungry > 0.55 ? 0.16 : 0) + (this.knows.has('tools') ? 0.1 : 0) + (bloodDoc ? 0.16 : 0) - (inSanctuary ? 0.9 : 0), // attack
       agent.fear / 100 * 1.05 + (s.threat ? 0.7 : 0) + (agent.health < 38 ? 0.5 : 0) + (sick ? 0.15 : 0) + (agent.clan === 'outlaw' ? 0.06 : 0) + (shrineRefuge && (agent.fear > 18 || agent.health < 70) ? 0.55 : 0) + (exileNear ? 1.35 : 0) - (bloodDoc ? 0.05 : 0), // flee
     ];
+    // Truce of Years: threat is muted and daily survival, shelter and First Sparks dominate early utility.
+    if (this.isTruceOfYears()) {
+      bias[0] += 0.55; // forage
+      bias[1] += 0.25; // gather materials for shelter and the first fire
+      bias[4] += 0.68; // shelter building
+      if (site && (site.type === 'campfire' || site.type === 'workshop')) bias[4] += 0.3;
+      if (!this.knows.has('fire')) bias[5] += 0.7; else bias[5] += 0.16; // discovering First Sparks
+      bias[6] -= 0.42; // fighting waits
+      bias[7] -= 0.24;
+    }
+    const vet = agent.neuralImprints?.veteran || 0;
+    const zeal = agent.neuralImprints?.zealot || 0;
+    if (vet) { bias[6] += 0.06 * vet; bias[7] -= 0.05 * vet; }
+    if (zeal) { bias[2] += 0.03 * zeal; bias[3] += 0.05 * zeal; bias[5] += 0.03 * zeal; }
+    return bias;
   }
 
   chooseAction(agent) {
@@ -1798,7 +2125,7 @@ export class AshenSim {
 
   clampWorld(x, z) {
     const d = Math.hypot(x, z);
-    if (d > 43.5) { x = (x / d) * 43.5; z = (z / d) * 43.5; }
+    if (d > WORLD_LIMIT) { x = (x / d) * WORLD_LIMIT; z = (z / d) * WORLD_LIMIT; }
     return { x, z };
   }
 
@@ -1847,6 +2174,15 @@ export class AshenSim {
           const festShrine = this.structures.find(s => s.id === clanFest.shrineId && s.built);
           if (festShrine) { agent.target = festShrine; agent.targetKey = 'structure'; break; }
         }
+        if (this.frontierMarket && agent.clan !== 'outlaw') {
+          const wantsBarter = agent.inv.wood > 1.2 || agent.inv.stone > 1.2 || (agent.inv.food > 2.6 && (agent.inv.wood < 1.2 || agent.inv.stone < 1.2));
+          if (wantsBarter) {
+            const fm = this.structures.find(s => s.id === this.frontierMarket.structureId && s.built);
+            if (fm && Math.hypot(fm.x - agent.x, fm.z - agent.z) < 130 && this.rand() < 0.5) {
+              agent.target = fm; agent.targetKey = 'structure'; break;
+            }
+          }
+        }
         if (this.marketDay.active && agent.clan !== 'outlaw' && this.rand() < 0.74) {
           const market = this.nearestStructure(agent, ['market'], 70, agent.clan);
           if (market) { agent.target = market; agent.targetKey = 'structure'; break; }
@@ -1878,7 +2214,7 @@ export class AshenSim {
           else if (t.context === 'kiln') { const st = this.nearestStructure(agent, ['kiln', 'forge'], 60, agent.clan) || this.nearestStructure(agent, ['kiln', 'forge'], 60, null); if (st) { agent.target = st; agent.targetKey = 'structure'; } }
           else if (t.context === 'stone') { const r = this.nearestRune(agent, 60); if (r) { agent.target = r; agent.targetKey = r.kind === 'monolith' ? 'monolith' : 'resource'; } }
           else if (t.context === 'river') {
-            if (s.waterD > 6) {
+            if (s.waterD > 20) {
               const z = agent.z, side = agent.x > riverX(z) ? 1 : -1;
               agent.targetPoint = this.clampWorld(riverX(z + (this.rand() - 0.5) * 6) + side * 4.2, z + (this.rand() - 0.5) * 8);
             }
@@ -1896,7 +2232,7 @@ export class AshenSim {
       case 'attack': {
         // Prefer beasts for food/hide when unarmed or hungry; otherwise rival clans / outlaws.
         const an = this.nearestAnimal(agent, 24);
-        const hostile = this.nearestHostile(agent, 24);
+        const hostile = this.isTruceOfYears() ? null : this.nearestHostile(agent, 24);
         const wantHide = this.nextUnknownTech()?.id === 'hunting' || agent.gatherPlan?.kind === 'animal';
         const pickBeast = an && (!hostile || agent.hunger > 45 || wantHide || !this.knows.has('tools'));
         if (pickBeast) { agent.target = an; agent.targetKey = 'animal'; }
@@ -1958,12 +2294,12 @@ export class AshenSim {
 
   nearestStructure(agent, types, maxDist, clanId = undefined) {
     let best = null, bestD = maxDist * maxDist;
-    for (const s of this.structures) {
-      if (!s.built || !types.includes(s.type)) continue;
-      if (clanId != null && s.clan !== clanId) continue;
+    this.structureGrid.forEachNear(agent.x, agent.z, maxDist, (s) => {
+      if (!s.built || !types.includes(s.type)) return;
+      if (clanId != null && s.clan !== clanId) return;
       const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
       if (d < bestD) { bestD = d; best = s; }
-    }
+    });
     return best;
   }
 
@@ -1994,9 +2330,11 @@ export class AshenSim {
     this.time += dt;
     this.updateCalendar(dt);
     this.updateWeather(dt);
+    this.updateTruceState(dt);
     for (const k of Object.keys(this.cooldowns)) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
     this.updateResources(dt);
     this.updateAnimals(dt);
+    this.rebuildSpatialGrids();
     this.updateAgents(dt);
     this.updateJustice(dt);
     this.updateFaith(dt);
@@ -2005,6 +2343,7 @@ export class AshenSim {
     this.updateArrows(dt);
     this.updateClans(dt);
     this.updateTrade(dt);
+    this.updateFrontierMarket(dt);
     this.updateRoyalEconomy(dt);
     this.updateHoldings(dt);
     this.updateCrises(dt);
@@ -2042,7 +2381,7 @@ export class AshenSim {
       if (!an.alive) {
         an.respawn -= dt;
         if (an.respawn <= 0) {
-          const a = this.rand() * 6.28, rad = 12 + this.rand() * 28;
+          const a = this.rand() * 6.28, rad = 12 + this.rand() * (WORLD_LIMIT - 18);
           const x = Math.cos(a) * rad, z = Math.sin(a) * rad;
           if (!isWater(x, z) && heightAt(x, z) > 0.4) {
             Object.assign(an, { x, z, y: groundHeight(x, z), health: an.maxHealth, alive: true, timer: 0 });
@@ -2063,8 +2402,8 @@ export class AshenSim {
       if (an.timer <= 0) {
         an.timer = 1.4 + this.rand() * 3.2;
         const a = this.rand() * 6.28, rad = 3 + this.rand() * 8;
-        an.tx = clamp(an.x + Math.cos(a) * rad, -42, 42);
-        an.tz = clamp(an.z + Math.sin(a) * rad, -42, 42);
+        an.tx = clamp(an.x + Math.cos(a) * rad, -WORLD_LIMIT, WORLD_LIMIT);
+        an.tz = clamp(an.z + Math.sin(a) * rad, -WORLD_LIMIT, WORLD_LIMIT);
       }
       const dx = an.tx - an.x, dz = an.tz - an.z, d = Math.hypot(dx, dz);
       if (d > 0.1) {
@@ -2212,6 +2551,15 @@ export class AshenSim {
       // hunger increases faster with cold / sprinting / poor metabolism
       const hungerRate = 0.52 * (0.65 + a.genome.metabolism * 0.75) * (winter ? 1.24 : 1) * (1 + (a.action === 'flee' ? 0.5 : 0)) * (doc === 'rune_fasting' ? 0.82 : 1);
       a.hunger = Math.min(100, a.hunger + dt * hungerRate);
+      if (this.famineActive) {
+        if (a.hunger > 78 || a.health < 50) {
+          a.famineStruck = true;
+          a.severeFamineT = (a.severeFamineT || 0) + dt;
+          if (a.severeFamineT >= 8) { this.onFamineSurvival(a); a.severeFamineT = 0; }
+        }
+      } else {
+        a.severeFamineT = 0;
+      }
 
       // --- eating from inventory when peckish ---
       if (a.inv.food > 0.05 && a.hunger > 42) {
@@ -2345,13 +2693,13 @@ export class AshenSim {
     if (a.cold > 72) sp *= 0.82;
     if (a.stamina < 18) sp *= 0.82;
     const stepLen = Math.min(d, sp * dt);
-    // gentle separation from close neighbours so crowds do not stack
+    // gentle separation from close neighbours so crowds do not stack (spatial grid query)
     let sx = 0, sz = 0, near = 0;
-    for (const o of this.agents) {
-      if (o === a || o.dead) continue;
+    this.agentGrid.forEachNear(a.x, a.z, 1.2, (o) => {
+      if (o === a || o.dead || near > 5) return;
       const ox = a.x - o.x, oz = a.z - o.z, od2 = ox * ox + oz * oz;
-      if (od2 > 0.0001 && od2 < 0.42) { sx += ox / od2; sz += oz / od2; near++; if (near > 5) break; }
-    }
+      if (od2 > 0.0001 && od2 < 0.42) { sx += ox / od2; sz += oz / od2; near++; }
+    });
     let nx = a.x + (dx / d) * stepLen + sx * dt * 0.22;
     let nz = a.z + (dz / d) * stepLen + sz * dt * 0.22;
     const p = this.clampWorld(nx, nz);
@@ -2372,7 +2720,7 @@ export class AshenSim {
       const settlement = this.nearestClanSettlement(a, 9.5);
       if (settlement) {
         const dx = a.x - settlement.x, dz = a.z - settlement.z, len = Math.hypot(dx, dz) || 1;
-        const tx = clamp(a.x + (dx / len) * 3.4, -41, 41), tz = clamp(a.z + (dz / len) * 3.4, -41, 41);
+        const tx = clamp(a.x + (dx / len) * 3.4, -WORLD_LIMIT, WORLD_LIMIT), tz = clamp(a.z + (dz / len) * 3.4, -WORLD_LIMIT, WORLD_LIMIT);
         this.moveToward(a, tx, tz, speedBase * 1.18, dt);
         a.action = 'flee'; a.working = 0; a.sprinting = false;
         return;
@@ -2697,7 +3045,7 @@ export class AshenSim {
     const genome = this.childGenome(mother.genome, father.genome);
     const brain = Brain.childFrom(mother.brain, father.brain, this.rand);
     const ang = this.rand() * 6.28;
-    const x = clamp(mother.x + Math.cos(ang) * 0.7, -42, 42), z = clamp(mother.z + Math.sin(ang) * 0.7, -42, 42);
+    const x = clamp(mother.x + Math.cos(ang) * 0.7, -WORLD_LIMIT, WORLD_LIMIT), z = clamp(mother.z + Math.sin(ang) * 0.7, -WORLD_LIMIT, WORLD_LIMIT);
     const sex = this.rand() < 0.5 ? 'f' : 'm';
     const baby = this.createAgent({
       clan: mother.clan, x, z, sex, age: 0, genome, brain,
@@ -2750,6 +3098,7 @@ export class AshenSim {
 
   attackAgent(a, b, scale = 1) {
     if (this.hasLaw('shrine_sanctuary') && (this.inSanctuary(a) || this.inSanctuary(b))) return;
+    if (this.isTruceOfYears() && a.clan !== b.clan && a.clan !== 'outlaw' && b.clan !== 'outlaw') return;
     const w = a.weapon ? WEAPONS[a.weapon].bonus : 1;
     const base = 5.6 * (0.7 + a.genome.muscle * 0.75) * (0.7 + a.genome.height * 0.4);
     let dmg = base * w;
@@ -2766,6 +3115,8 @@ export class AshenSim {
     if (b.health < 55 && b.action !== 'flee') { b.fear = Math.max(b.fear, 80); b.thinkTimer = Math.min(b.thinkTimer, 0.12); }
     b.scars += 1;
     b.hunger = Math.min(100, b.hunger + 1);
+    if (b.health > 0) this.onCombatSurvival(b, a);
+    if (a.clan !== b.clan && a.clan !== 'outlaw' && b.clan !== 'outlaw') this.noteBorderIncident(a.clan, b.clan, 0.12);
     a.dominance = Math.min(100, a.dominance + 0.6);
     a.working = 0.42;
     this.blood.push({ id: this.bloodId++, x: b.x + (this.rand() - 0.5) * 0.4, z: b.z + (this.rand() - 0.5) * 0.4, r: 0.32 + this.rand() * 0.35, alpha: 0.58, born: this.time });
@@ -2776,12 +3127,13 @@ export class AshenSim {
     if (a.clan !== b.clan && a.clan !== 'outlaw' && b.clan !== 'outlaw') {
       const feudKey = [a.clan, b.clan].sort().join('|');
       if (!this.feuds.has(feudKey)) {
-        this.setFeud(a.clan, b.clan, true);
+        this.setFeud(a.clan, b.clan, true, { quiet: true });
         const c1 = this.clanMap[a.clan], c2 = this.clanMap[b.clan];
         const logKey = `feud_kindle_${feudKey}_${Math.floor(this.time / 60)}`;
         if (c1 && c2 && !this.milestones.has(logKey)) {
           this.milestones.add(logKey);
-          this.log('Feud Kindles', `${a.name} of the ${c1.name} strikes ${b.name} of the ${c2.name}. Old grievances are remembered, and the two bands will bleed for them.`, 'war', true);
+          this.clanFeudsDeclared = (this.clanFeudsDeclared || 0) + 1;
+          this.log('Clan Feud Declared', `${a.name} of the ${c1.name} strikes ${b.name} of the ${c2.name}. Old grievances are remembered, the ${c1.name} and the ${c2.name} are now in feud, and the two bands will bleed for it.`, 'war', true);
         }
       }
     }
@@ -2805,6 +3157,7 @@ export class AshenSim {
     if (killer) {
       killer.kills++;
       killer.dominance = Math.min(100, killer.dominance + 5);
+      if (!killer.dead) this.onCombatSurvival(killer, a);
       this.addReward(killer, 6, true);
       killer.inv.food += a.inv.food * 0.6; a.inv.food *= 0.4;
       this.first('first_kill', () => this.log('The First Blood Feud', `${killer.name} kills ${a.name} of the ${this.clanMap[a.clan].name}. The valley learns that one hand can end another.`, 'war', true));
@@ -3028,7 +3381,7 @@ export class AshenSim {
     const p2 = { x: start.x + dx * 0.68 + nx * wave * 0.75, z: start.z + dz * 0.68 + nz * wave * 0.75 };
     for (const p of [start, p1, p2, end]) {
       const d = Math.hypot(p.x, p.z);
-      if (d > 40) { p.x = (p.x / d) * 40; p.z = (p.z / d) * 40; }
+      if (d > WORLD_LIMIT - 2) { p.x = (p.x / d) * (WORLD_LIMIT - 2); p.z = (p.z / d) * (WORLD_LIMIT - 2); }
     }
     const c = {
       id: this.caravanId++, from: donor.id, to: receiver.id, goods,
@@ -3061,14 +3414,70 @@ export class AshenSim {
       for (const a of this.agents) {
         if (a.dead || a.clan === 'outlaw') continue;
         const market = this.clanMarket(a.clan);
-        if (!market) continue;
-        if ((a.x - market.x) ** 2 + (a.z - market.z) ** 2 < 32) {
+        if (market && (a.x - market.x) ** 2 + (a.z - market.z) ** 2 < 32) {
           a.loyalty = Math.min(100, a.loyalty + 0.25);
           this.addReward(a, 0.18);
         }
       }
     }
     this.updateCaravans(dt);
+  }
+
+  updateFrontierMarket(dt) {
+    const fm = this.frontierMarket;
+    if (!fm) return;
+    this.frontierMarketT -= dt;
+    if (this.frontierMarketT > 0) return;
+    this.frontierMarketT = 0.75;
+    const r2 = fm.radius * fm.radius;
+    for (const a of this.agents) {
+      if (a.dead || a.clan === 'outlaw') continue;
+      if ((a.x - fm.x) ** 2 + (a.z - fm.z) ** 2 > r2) continue;
+      let traded = false;
+      // Barter surplus flint (stone) and timber (wood) into neutral market stock.
+      for (const [mat, stockKey] of [['stone', 'flint'], ['wood', 'timber']]) {
+        if (a.inv[mat] <= 1.1) continue;
+        const qty = Math.min(1.0, a.inv[mat] - 0.6);
+        if (qty <= 0.05) continue;
+        a.inv[mat] -= qty;
+        fm.stock[stockKey] = (fm.stock[stockKey] || 0) + qty;
+        if (a.inv.food < 2.2 && (fm.stock.grain || 0) > 0.1) {
+          const give = Math.min(fm.stock.grain, qty * 1.15);
+          fm.stock.grain -= give; a.inv.food += give;
+          a.hunger = Math.max(0, a.hunger - give * 8);
+        }
+        if (a.inv.iron < 0.45 && (fm.stock.iron || 0) > 0.05) {
+          const give = Math.min(fm.stock.iron, qty * 0.35);
+          fm.stock.iron -= give; a.inv.iron += give;
+        }
+        traded = true;
+      }
+      // Clans with surplus grain may buy flint and timber from the neutral stalls.
+      if (a.inv.food > 2.7 && (a.inv.wood < 1.2 || a.inv.stone < 1.2)) {
+        const qty = Math.min(0.7, a.inv.food - 1.8);
+        if (qty > 0.05) {
+          let bought = false;
+          if (a.inv.wood < 1.2 && (fm.stock.timber || 0) > 0.08) {
+            const give = Math.min(fm.stock.timber, qty * 0.8);
+            fm.stock.timber -= give; a.inv.wood += give; bought = true;
+          }
+          if (a.inv.stone < 1.2 && (fm.stock.flint || 0) > 0.08) {
+            const give = Math.min(fm.stock.flint, qty * 0.8);
+            fm.stock.flint -= give; a.inv.stone += give; bought = true;
+          }
+          if (bought) { a.inv.food -= qty; traded = true; }
+        }
+      }
+      if (!traded) continue;
+      fm.trades++;
+      this.frontierBarters = (this.frontierBarters || 0) + 1;
+      fm.lastTradeAt = this.time;
+      a.loyalty = Math.min(100, a.loyalty + 0.7);
+      this.addReward(a, 0.75);
+      if (fm.lastClan && fm.lastClan !== a.clan) this.adjustRelation(fm.lastClan, a.clan, 2.0);
+      fm.lastClan = a.clan;
+      this.first('frontier_barter', () => this.log('Barter at the Frontier', `${a.name} of the ${this.clanMap[a.clan]?.name || 'clans'} barters surplus flint and timber at the neutral Frontier Market beside the central crossing. The stalls belong to no banner, and dealings here are watched by all three hearths.`, 'trade', true));
+    }
   }
 
   updateCaravans(dt) {
@@ -3264,7 +3673,8 @@ export class AshenSim {
         ownerClan: def.clan, lordId: lord ? lord.id : null,
         charter: false, taxRate: 1, fealty: 'sworn',
         loyalty: this.initialHoldingLoyalty(lord), ambition: this.initialHoldingAmbition(lord),
-        wealth: 9 + this.rand() * 7, fort: 0, garrison: 2, muster: 0, musterUntil: 0,
+        wealth: 9 + this.rand() * 7, fort: 0, garrison: def.id === 'stoneford' ? 3 : 2, muster: 0, musterUntil: 0,
+        guardIds: [],
         levyCalledUntil: 0, levyReadyAt: 0, levyCount: 0, leviesRaised: 0,
         taxArrears: 0, taxesPaid: 0, lastTaxDue: 0, lastTaxPaid: 0,
         nextTaxAt: this.time + 22 + this.rand() * 10,
@@ -3279,6 +3689,65 @@ export class AshenSim {
     this.lastKingIdForHoldings = this.kingId;
     this.refreshTitles();
     this.log('The Valley Is Divided', 'Six holdings are named across the valley — Emberhold, Dunmoor, Cinderfell, Stoneford, Frostmere and Mistwood. Each chief or lord holds a seat and swears fealty to the High Crown, owing dues and warriors when the Crown calls.', 'politics', true);
+  }
+
+  assignHoldingGuard(h, count = 3, opts = {}) {
+    if (!h || !h.ownerClan) return 0;
+    const valid = (h.guardIds || []).map(id => this.agent(id)).filter(a => a && !a.dead && a.clan === h.ownerClan);
+    const need = Math.max(0, count - valid.length);
+    if (need > 0) {
+      const used = new Set(valid.map(a => a.id));
+      const otherLords = new Set(this.holdings.filter(x => x !== h && x.lordId).map(x => x.lordId));
+      const clan = this.clanMap[h.ownerClan];
+      const pool = this.agents.filter(a =>
+        !a.dead && a.clan === h.ownerClan && a.age >= 16 && !used.has(a.id) &&
+        a.id !== clan?.leaderId && a.id !== clan?.heirId && a.id !== h.lordId && !otherLords.has(a.id) &&
+        !a.warbandId && !a.mootId && !a.festivalId && !a.missionary && !a.guardHolding
+      ).sort((a, b) => ((b.weapon ? 1 : 0) - (a.weapon ? 1 : 0)) || ((b.genome.muscle + b.age * 0.01) - (a.genome.muscle + a.age * 0.01)) || (a.id - b.id));
+      for (const a of pool.slice(0, need)) {
+        a.guardHolding = h.id;
+        const ang = valid.length * 2.094 + 0.6;
+        a.guardPost = { x: clamp(h.x + Math.cos(ang) * 2.2, -WORLD_LIMIT, WORLD_LIMIT), z: clamp(h.z + Math.sin(ang) * 2.2, -WORLD_LIMIT, WORLD_LIMIT) };
+        if (opts.move) {
+          a.x = a.guardPost.x; a.z = a.guardPost.z; a.y = groundHeight(a.x, a.z);
+          a.action = 'idle'; a.moving = false; a.walkSpeed = 0; a.thinkTimer = 1.5 + this.rand();
+        }
+        valid.push(a);
+        used.add(a.id);
+      }
+    }
+    h.guardIds = valid.map(a => a.id);
+    if (h.id === 'stoneford') h.garrison = Math.max(3, h.garrison || 0, valid.length);
+    else h.garrison = Math.max(h.garrison || 0, valid.length);
+    return valid.length;
+  }
+
+  assignInitialStonefordGuard() {
+    const h = this.holdings.find(x => x.id === 'stoneford');
+    if (!h) return 0;
+    // Ash Ravens assign an immediate minimum 3-agent defensive guard to Stoneford at spawn.
+    this.assignHoldingGuard(h, 3, { move: true, trait: true });
+    h.initialGarrison = 3;
+    h.garrison = Math.max(3, h.guardIds.length || 0);
+    return h.garrison;
+  }
+
+  ensureHoldingGuards() {
+    for (const h of this.holdings) {
+      if (!h.guardIds || !h.guardIds.length) continue;
+      const target = h.id === 'stoneford' ? 3 : h.guardIds.length;
+      this.assignHoldingGuard(h, target);
+    }
+  }
+
+  livingGuardCount(h) {
+    if (!h || !h.guardIds) return 0;
+    let n = 0;
+    for (const id of h.guardIds) {
+      const a = this.agent(id);
+      if (a && !a.dead && a.clan === h.ownerClan) n++;
+    }
+    return n;
   }
 
   holdingTaxDue(h) {
@@ -3434,6 +3903,7 @@ export class AshenSim {
     if (this.holdCheckT <= 0) {
       this.holdCheckT = 0.7;
       this.ensureHoldings(true);
+      this.ensureHoldingGuards();
     }
     if (this.kingId !== this.lastKingIdForHoldings) {
       const was = this.lastKingIdForHoldings;
@@ -3446,7 +3916,9 @@ export class AshenSim {
       if (h.musterUntil && h.musterUntil <= this.time) { h.muster = 0; h.musterUntil = 0; }
       const lord = h.lordId ? this.agent(h.lordId) : null;
       if (!lord || lord.dead) {
-        h.garrison = h.crownDomain ? 1 : 0;
+        const guards = this.livingGuardCount(h);
+        h.garrison = h.crownDomain ? 1 : Math.max(h.id === 'stoneford' ? 3 : 0, guards);
+        if (h.id === 'stoneford') h.garrison = Math.max(3, h.garrison);
         if (h.crownDomain) {
           h.wealth = clamp(h.wealth + dt * 0.018, 0, 100);
           if (this.time >= (h.nextTaxAt || 0)) {
@@ -3479,6 +3951,7 @@ export class AshenSim {
       const income = (0.045 + sharePop * 0.0035 + shareStruct * 0.016 + chartered * 0.022 + (hasPact ? 0.015 : 0) + (h.kind === 'town' ? 0.01 : 0)) * fealtyMult;
       h.wealth = clamp(h.wealth + dt * income, 0, 120);
       h.garrison = clamp(1 + Math.floor(h.wealth / 9) + h.fort * 2 + (h.kind === 'seat' ? 1 : 0) + chartered + Math.floor(Math.min(6, sharePop / 3)), 0, 30);
+      if (h.id === 'stoneford') h.garrison = Math.max(3, h.garrison, this.livingGuardCount(h));
       if (this.time >= (h.nextTaxAt || 0)) {
         h.nextTaxAt = this.time + HOLDING_TAX_INTERVAL + this.rand() * 6;
         const warTax = this.hasLaw('war_taxes');
@@ -3845,7 +4318,8 @@ export class AshenSim {
 
   royalSiteFree(x, z, def) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
-    if (Math.hypot(x, z) > 41.5) return false;
+    if (Math.hypot(x, z) > WORLD_LIMIT - 2.5) return false;
+    if (isInNeutralBuffer(x, z, 2)) return false;
     if (isWater(x, z) || heightAt(x, z) < 0.42) return false;
     const radius = STRUCTURES[def.type]?.radius || 2.2;
     for (const s of this.structures) {
@@ -4773,6 +5247,7 @@ export class AshenSim {
   checkKingTitles() { this.refreshTitles(); }
 
   autoFeuds() {
+    if (this.isTruceOfYears()) return;
     // Resource pressure & faith differences slowly turn neighbours into enemies.
     const clans = this.clans.filter(c => !c.hidden && c.id !== 'outlaw' && c.pop > 0);
     for (let i = 0; i < clans.length; i++) for (let j = i + 1; j < clans.length; j++) {
@@ -4788,9 +5263,9 @@ export class AshenSim {
       const pressure = this.weather.droughtT > 0 ? 0.25 : this.famineActive ? 0.22 : 0;
       const chance = dtSafe(0.0015 + aggr * 0.0022 + hungry * 0.003 + pressure * 0.012 + (monolith ? 0.007 : 0) + (clash ? 0.008 : 0));
       if (this.rand() < chance) {
-        this.setFeud(a.id, b.id, true);
+        this.setFeud(a.id, b.id, true, { quiet: true });
         const holy = monolith || clash;
-        const title = holy ? 'A Holy War' : 'A Feud Over the Lean Earth';
+        const title = holy ? 'A Holy War' : 'Clan Feud Declared';
         const keyEvt = `auto_feud_${key}_${Math.floor(this.time / 60)}`;
         if (!this.milestones.has(keyEvt)) {
           this.milestones.add(keyEvt);
@@ -4857,6 +5332,10 @@ export class AshenSim {
     }
     if (this.famineActive && avg < 48) {
       this.famineActive = false;
+      for (const a of this.agents) {
+        if (!a.dead && a.famineStruck) this.onFamineSurvival(a);
+        a.famineStruck = false; a.severeFamineT = 0;
+      }
       this.log('Granaries Refilled', 'The lean season breaks. Full bowls quiet old quarrels, for now.', 'famine');
     }
     // natural discoveries for law etc. through social context
@@ -5116,7 +5595,7 @@ export class AshenSim {
     if (this.warbands.some(w => w.clan === clanId && w.state !== 'disbanded')) return { ok: false, msg: 'That clan already has a warband in the field' };
     if ((clan.pop || 0) < 5) return { ok: false, msg: 'Too few folk to muster a warband' };
     let tid = Number(targetStructureId) || this.pickAutoTarget(clanId);
-    const target = tid ? this.structures.find(s => s.id === tid && s.built && !s.royal && s.clan !== clanId && s.clan !== 'crown') : null;
+    const target = tid ? this.structures.find(s => s.id === tid && s.built && !s.royal && s.clan !== clanId && s.clan !== 'crown' && s.clan !== 'neutral') : null;
     if (targetStructureId && !target) return { ok: false, msg: 'Choose a rival keep, palisade or camp' };
     const wb = this.createWarband(clanId, {
       targetStructureId: target ? target.id : null, targetClan: target ? target.clan : null, playerControlled: true,
@@ -5283,6 +5762,8 @@ export class AshenSim {
     if (this.hasLaw('shrine_sanctuary') && (this.inSanctuary(a) || this.inSanctuary(target))) return;
     const dmg = (2.6 + a.genome.muscle * 1.2) * (target.armor > 0 ? 0.72 : 1) * (target.warbandRole === 'leader' ? 0.6 : 1);
     target.health -= dmg;
+    if (target.health > 0) this.onCombatSurvival(target, a);
+    if (a.clan !== target.clan && a.clan !== 'outlaw' && target.clan !== 'outlaw') this.noteBorderIncident(a.clan, target.clan, 0.1);
     target.fear = Math.min(100, target.fear + 12);
     target.scars += 1;
     a.dominance = Math.min(100, a.dominance + 0.2);
@@ -5757,12 +6238,78 @@ export class AshenSim {
     clan.nextFestivalAt = Math.max(clan.nextFestivalAt || 0, this.time + 4 + this.rand() * 8);
     clan.nextMissionaryAt = Math.max(clan.nextMissionaryAt || 0, this.time + 40 + this.rand() * 30);
     if (opts.log !== false) {
-      const root = this.first('faith_root', () => this.log('A Faith Takes Root', `${def.cult} gathers beneath the standing stones, offering grain and whispered names to the sky. ${clan.name} takes up the doctrine of ${def.name}: ${def.summary}`, 'faith', true));
+      const reason = opts.reason ? ` ${opts.reason}` : '';
+      const root = this.first('faith_root', () => this.log('A Faith Takes Root', `${def.cult} gathers beneath the standing stones, offering grain and whispered names to the sky. ${clan.name} takes up the doctrine of ${def.name}: ${def.summary}${reason}`, 'faith', true));
       if (!root) {
-        this.log(opts.title || 'A Doctrine Is Adopted', `${clan.name} ${prev ? 'sets aside the old ways for' : 'takes up'} the doctrine of ${def.name}. ${def.summary}`, 'faith', false);
+        this.log(opts.title || 'A Doctrine Is Adopted', `${clan.name} ${prev ? 'sets aside the old ways for' : 'takes up'} the doctrine of ${def.name}. ${def.summary}${reason}`, 'faith', !!opts.important);
       }
     }
     return true;
+  }
+
+  clanDoctrineSignals(clan) {
+    const members = this.agents.filter(a => !a.dead && a.clan === clan.id);
+    if (!members.length) return { avgCold: 0, avgHunger: 0, avgPain: 0, avgFear: 0, foodPerCapita: 0, threat: 0, winter: this.seasonIndex === 3, scarcity: false, highStress: false, surplusLowThreat: false, feudCount: 0 };
+    let cold = 0, hunger = 0, pain = 0, fear = 0, food = 0;
+    for (const a of members) {
+      cold += a.cold; hunger += a.hunger; fear += a.fear; food += a.inv.food;
+      pain += (1 - a.health / Math.max(1, a.maxHealth)) * 80 + (a.infection > 0 ? 18 : 0) + Math.min(45, (a.scars || 0) * 5);
+    }
+    const n = members.length;
+    const avgCold = cold / n, avgHunger = hunger / n, avgPain = pain / n, avgFear = fear / n, foodPerCapita = food / n;
+    let feudCount = 0;
+    for (const f of this.clans) {
+      if (f.id === clan.id || f.id === 'outlaw' || f.hidden) continue;
+      if (this.feuds.has([clan.id, f.id].sort().join('|'))) feudCount++;
+    }
+    const atWar = feudCount > 0 || (this.warbands || []).some(w => w.clan === clan.id && w.state !== 'disbanded');
+    const threat = clamp01(feudCount * 0.45 + (atWar ? 0.25 : 0) + avgFear / 180);
+    const winter = this.seasonIndex === 3 || !!this.env.winter;
+    const scarcity = (winter && (avgCold > 30 || avgHunger > 45 || foodPerCapita < 1.9)) || this.famineActive;
+    const highStress = avgCold > 42 || avgHunger > 54 || avgPain > 32 || this.famineActive || (winter && (avgCold > 26 || foodPerCapita < 2.4));
+    const surplusLowThreat = foodPerCapita > (this.knows.has('farming') ? 3.2 : 2.4) && avgHunger < 36 && avgFear < 35 && threat < 0.22;
+    return { avgCold, avgHunger, avgPain, avgFear, foodPerCapita, threat, winter, scarcity, highStress, surplusLowThreat, feudCount };
+  }
+
+  pickDoctrineWeighted(clan, sig) {
+    const used = new Set(this.clans.map(c => c.doctrine).filter(Boolean));
+    const weights = { hearth_hospitality: 1, blood_sacrifice: 1, rune_fasting: 1, ancestor_reverence: 1 };
+    const stress = sig.scarcity || sig.highStress;
+    if (stress) {
+      const coldHunger = sig.avgCold + sig.avgHunger * 0.8;
+      weights.rune_fasting += coldHunger > 62 ? 4.5 : 2.2;
+      weights.blood_sacrifice += (sig.avgPain > 28 || sig.threat > 0.22) ? 4.5 : 2.4;
+      if (sig.scarcity) { weights.rune_fasting += 2.2; weights.blood_sacrifice += 1.7; }
+    }
+    if (sig.surplusLowThreat) weights.hearth_hospitality += 5.5;
+    if (sig.avgFear > 45) weights.ancestor_reverence += 2.2;
+    for (const id of DOCTRINE_ORDER) weights[id] *= used.has(id) ? 0.4 : 1.2;
+    const total = DOCTRINE_ORDER.reduce((s, id) => s + weights[id], 0);
+    let roll = this.rand() * total;
+    for (const id of DOCTRINE_ORDER) {
+      roll -= weights[id];
+      if (roll <= 0) return id;
+    }
+    return DOCTRINE_ORDER[0];
+  }
+
+  considerDoctrineShift(clan, dt, sig) {
+    if (!clan.doctrine) return;
+    if (sig.highStress || sig.scarcity) clan.doctrineStressT = (clan.doctrineStressT || 0) + dt;
+    else clan.doctrineStressT = Math.max(0, (clan.doctrineStressT || 0) - dt * 0.5);
+    if (sig.surplusLowThreat) clan.doctrineBountyT = (clan.doctrineBountyT || 0) + dt;
+    else clan.doctrineBountyT = Math.max(0, (clan.doctrineBountyT || 0) - dt * 0.5);
+    if (this.time - (clan.lastDoctrineShift ?? -999) < 30) return;
+    if (clan.doctrineStressT > 8 && clan.doctrine !== 'rune_fasting' && clan.doctrine !== 'blood_sacrifice') {
+      const pick = (sig.avgPain > 28 || sig.threat > 0.25) ? 'blood_sacrifice' : 'rune_fasting';
+      this.adoptDoctrine(clan, pick, { title: 'A Doctrine Shifts', reason: sig.winter ? 'Winter scarcity and biting cold drive the clan toward harder truths.' : 'Hunger, cold and hardship bend the clan’s faith toward endurance and sacrifice.' });
+      clan.lastDoctrineShift = this.time;
+      clan.doctrineStressT = 0; clan.doctrineBountyT = 0;
+    } else if (clan.doctrineBountyT > 12 && clan.doctrine !== 'hearth_hospitality') {
+      this.adoptDoctrine(clan, 'hearth_hospitality', { title: 'A Doctrine Shifts', reason: 'Full granaries, low fear and quiet borders turn the clan toward hearth hospitality.' });
+      clan.lastDoctrineShift = this.time;
+      clan.doctrineBountyT = 0; clan.doctrineStressT = 0;
+    }
   }
 
   startFestival(clan, shrine) {
@@ -5783,8 +6330,8 @@ export class AshenSim {
       const a = pool[i];
       return {
         id: a.id, role: sp.role,
-        slotX: clamp(shrine.x + Math.cos(sp.angle) * sp.radius, -41, 41),
-        slotZ: clamp(shrine.z + Math.sin(sp.angle) * sp.radius, -41, 41),
+        slotX: clamp(shrine.x + Math.cos(sp.angle) * sp.radius, -WORLD_LIMIT, WORLD_LIMIT),
+        slotZ: clamp(shrine.z + Math.sin(sp.angle) * sp.radius, -WORLD_LIMIT, WORLD_LIMIT),
       };
     });
     const fest = {
@@ -5867,15 +6414,15 @@ export class AshenSim {
     if (!this.knows.has('faith')) return;
     for (const clan of this.clans) {
       if (clan.id === 'outlaw' || clan.hidden || clan.pop <= 0) continue;
+      const signals = this.clanDoctrineSignals(clan);
+      clan.doctrineSignals = signals;
       if (!clan.doctrine && this.hasStructure(clan.id, 'shrine', true)) {
-        const used = new Set(this.clans.map(c => c.doctrine).filter(Boolean));
-        let pool = DOCTRINE_ORDER.filter(id => !used.has(id));
-        if (!pool.length) pool = DOCTRINE_ORDER.slice();
-        const pick = pool[Math.floor(this.rand() * pool.length)] || DOCTRINE_ORDER[0];
+        const pick = this.pickDoctrineWeighted(clan, signals);
         this.adoptDoctrine(clan, pick);
       }
       if (clan.doctrine) {
         for (const a of this.agents) if (!a.dead && a.clan === clan.id && a.cult !== clan.doctrine) a.cult = clan.doctrine;
+        this.considerDoctrineShift(clan, dt, signals);
       }
     }
     for (const clan of this.clans) {
@@ -5943,7 +6490,7 @@ export class AshenSim {
       const tz = targetShrine ? targetShrine.z : toClan.center[1];
       const rad = targetShrine ? 3.2 : 2.6;
       const ang = (ms.id * 1.7) % 6.28;
-      const pt = { x: clamp(tx + Math.cos(ang) * rad, -41, 41), z: clamp(tz + Math.sin(ang) * rad, -41, 41) };
+      const pt = { x: clamp(tx + Math.cos(ang) * rad, -WORLD_LIMIT, WORLD_LIMIT), z: clamp(tz + Math.sin(ang) * rad, -WORLD_LIMIT, WORLD_LIMIT) };
       if (ms.phase === 'travel') {
         const d = Math.hypot(a.x - pt.x, a.z - pt.z);
         if (d > 0.9) {
@@ -6069,7 +6616,7 @@ export class AshenSim {
   nearestClanSettlement(agent, maxDist) {
     let best = null, bestD = maxDist * maxDist;
     for (const s of this.structures) {
-      if (!s.built || s.clan === 'outlaw') continue;
+      if (!s.built || s.clan === 'outlaw' || s.clan === 'neutral') continue;
       const d = (s.x - agent.x) ** 2 + (s.z - agent.z) ** 2;
       if (d < bestD) { bestD = d; best = s; }
     }
@@ -6250,12 +6797,12 @@ export class AshenSim {
     for (const p of participants) {
       if (p.role === 'accused') {
         const ang = Math.PI * 0.25 + (p.caseId % 3) * 0.7;
-        p.slotX = clamp(spot.x + Math.cos(ang) * 1.2, -41, 41);
-        p.slotZ = clamp(spot.z + Math.sin(ang) * 1.2, -41, 41);
+        p.slotX = clamp(spot.x + Math.cos(ang) * 1.2, -WORLD_LIMIT, WORLD_LIMIT);
+        p.slotZ = clamp(spot.z + Math.sin(ang) * 1.2, -WORLD_LIMIT, WORLD_LIMIT);
       } else {
         const ang = (ci / Math.max(1, councilCount)) * Math.PI * 2 + 0.4;
-        p.slotX = clamp(spot.x + Math.cos(ang) * 3.15, -41, 41);
-        p.slotZ = clamp(spot.z + Math.sin(ang) * 3.15, -41, 41);
+        p.slotX = clamp(spot.x + Math.cos(ang) * 3.15, -WORLD_LIMIT, WORLD_LIMIT);
+        p.slotZ = clamp(spot.z + Math.sin(ang) * 3.15, -WORLD_LIMIT, WORLD_LIMIT);
         ci++;
       }
     }
@@ -6676,7 +7223,7 @@ export class AshenSim {
       for (let i = 0; i < slots; i++) {
         const a = (i / slots) * Math.PI * 2 + ring * 0.41 + (clan.center[0] || 0) * 0.13;
         const x = clan.center[0] + Math.cos(a) * rad, z = clan.center[1] + Math.sin(a) * rad;
-        if (Math.hypot(x, z) > 38) continue;
+        if (Math.hypot(x, z) > WORLD_LIMIT - 2) continue;
         if (isWater(x, z) || heightAt(x, z) < 0.42) continue;
         let ok = true;
         for (const s of this.structures) {
@@ -6753,7 +7300,7 @@ export class AshenSim {
     this.yearBase = century.year - 1;
     this.knows = new Set(century.techs);
     this.knowledge.clear();
-    this.eraInfo();
+    this.eraInfo(true);
     this.moot = null;
     this.nextMootAt = 0;
     this.laws = new Set();
@@ -6769,6 +7316,7 @@ export class AshenSim {
     this.missionarySeq = 0;
     for (const c of this.clans) {
       c.doctrine = null; c.cultName = null; c.festivalSeason = -1; c.nextFestivalAt = 0; c.nextMissionaryAt = 0; c.conversions = 0;
+      c.doctrineStressT = 0; c.doctrineBountyT = 0; c.lastDoctrineShift = -999; c.doctrineSignals = null;
     }
     for (const a of this.agents) { a.cult = null; a.festivalId = null; a.festivalRole = null; a.missionary = null; }
     this.treasury = century.treasury;
@@ -6795,6 +7343,12 @@ export class AshenSim {
       if (!k || k.dead) this.installCrown(ruler, 'founder', { from: null, silent: true });
     }
     this.updateCalendar(0);
+    this.truceActive = this.isTruceOfYears();
+    this.truceEndedLogged = false;
+    if (!this.neutralLandmarks) this.setupNeutralFrontier();
+    this.ensureHoldingGuards();
+    this.assignInitialStonefordGuard();
+    this.rebuildSpatialGrids();
     this.refreshTitles();
 
     if (Array.isArray(opts.legacy) && opts.legacy.length) {
@@ -7152,7 +7706,7 @@ export class AshenSim {
     const totalFood = alive.reduce((s, a) => s + a.inv.food, 0);
     const avgHunger = alive.length ? alive.reduce((s, a) => s + a.hunger, 0) / alive.length : 0;
     const avgCold = alive.length ? alive.reduce((s, a) => s + a.cold, 0) / alive.length : 0;
-    const era = this.eraInfo();
+    const era = this.eraInfo(true);
     let skills = 0; for (const a of alive) skills += a.discoveries.length;
     return {
       pop: alive.length, counts, totalFood: Math.round(totalFood), avgHunger, avgCold,
