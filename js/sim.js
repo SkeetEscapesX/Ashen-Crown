@@ -1990,8 +1990,7 @@ export class AshenSim {
     if (Math.hypot(x, z) > WORLD_LIMIT - 1.5) return false;
     if (heightAt(x, z) < 0.5) return false;
     for (const s of this.structures) {
-      if (s.clan === clanId) continue;
-      if (Math.hypot(s.x - x, s.z - z) < radius + (STRUCTURES[s.type].radius || 2)) return false;
+      if (Math.hypot(s.x - x, s.z - z) < radius + (STRUCTURES[s.type].radius || 2) + 0.25) return false;
     }
     for (const r of this.resources) {
       if (r.kind === 'tree' || r.kind === 'stone' || r.kind === 'iron' || r.kind === 'clay' || r.kind === 'runestone') {
@@ -2038,7 +2037,7 @@ export class AshenSim {
     }
     // ring search around the camp
     let fallback = null;
-    for (let step = 0; step < 60; step++) {
+    for (let step = 0; step < 90; step++) {
       const ring = Math.floor(step / 10);
       const a = (step / 10) * Math.PI * 2 + r() * 0.6;
       const rad = 5.4 + ring * 2.2;
@@ -2050,6 +2049,11 @@ export class AshenSim {
       }
     }
     if (fallback) return fallback;
+    for (let tries = 0; tries < 160; tries++) {
+      const a = r() * 6.28, rad = 4 + r() * 20;
+      const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+      if (this.siteIsFree(x, z, radius, clan.id)) return { x, z };
+    }
     for (let tries = 0; tries < 80; tries++) {
       const a = r() * 6.28, rad = 4 + r() * 14;
       const x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
