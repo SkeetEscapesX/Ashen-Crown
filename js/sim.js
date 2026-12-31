@@ -1325,7 +1325,10 @@ export class AshenSim {
     }
     const pool = free.length ? free : fallback;
     if (!pool.length) return null;
-    return pool[Math.floor(this.rand() * pool.length)] || pool[0];
+    // Keep the most curious minds free for callings; steadier hands take the herd.
+    pool.sort((a, b) => (a.genome.curiosity - b.genome.curiosity) || (a.id - b.id));
+    const pick = pool.slice(0, Math.min(3, pool.length));
+    return pick[Math.floor(this.rand() * pick.length)] || pick[0];
   }
 
   canSeeNearest(agent, kind, maxDist = 60) {
@@ -1506,7 +1509,7 @@ export class AshenSim {
             else sc += (1 - a.genome.aggression) * 0.25 + a.genome.loyalty * 0.2;
             return { a, sc };
           }).sort((x, y) => y.sc - x.sc);
-          if (!scored.length || scored[0].a.genome.curiosity < 0.3) break;
+          if (!scored.length || scored[0].a.genome.curiosity < 0.1) break;
           const chosen = scored[0].a;
           const station = stations[(count[role] + slots) % stations.length];
           chosen.calling = role; chosen.callingAt = station.id; chosen.callingSince = this.time;
