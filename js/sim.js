@@ -372,10 +372,10 @@ export const STRUCTURES = {
   wall: { name: 'palisade', needs: { stone: 4, wood: 2 }, radius: 2.9, req: ['masonry'], title: 'A Wall is Raised', text: 'Sharpened stakes and rough stone bite into the earth to guard the clan.', },
   shrine: { name: 'shrine', needs: { stone: 3, wood: 1 }, radius: 2.4, req: ['faith'], title: 'A Shrine of Standing Stones', text: 'A ring of stones and a pole of offerings face the old runes.', lights: true, warm: 4 },
   keep: { name: 'stone keep', needs: { stone: 8, wood: 4, iron: 2 }, radius: 3.4, req: ['masonry', 'forging', 'faith'], title: 'A Stone Keep Stands', text: 'Mortared stone rises above the palisade, with arrow slits and a banner on its crown.', lights: true, warm: 8 },
-  mill: { name: 'grain mill', needs: { wood: 5, stone: 3, iron: 1 }, radius: 3.0, req: ['farming', 'masonry'], invention: 'mills', title: 'A Mill Is Raised', text: 'Timber sails and a heavy millstone rise above the settlement. Grain will be ground to flour, and the clan’s harvest will go further.', lights: true, warm: 3 },
-  waterwheel: { name: 'waterwheel', needs: { wood: 6, stone: 2, iron: 1 }, radius: 2.8, req: ['masonry', 'tools'], invention: 'waterwheels', title: 'The Wheel Turns', text: 'A great timber waterwheel is set on its axle beside a dug millrace, turning the clan’s hauling and craft to its rhythm.' },
-  infirmary: { name: 'infirmary', needs: { wood: 5, stone: 3, clay: 1 }, radius: 3.0, req: ['faith', 'hunting'], invention: 'infirmaries', title: 'A House of Healing', text: 'A clean longhouse with herb beds and straw pallets is raised for the sick and hurt. Healers tend the wounded here, and fevers are given less room to spread.', lights: true, warm: 5 },
-  library: { name: 'library', needs: { wood: 4, stone: 4, iron: 1 }, radius: 3.2, req: ['faith', 'masonry'], invention: 'libraries', title: 'A House of Scrolls', text: 'A quiet hall of timber and stone is set aside for scrolls, tablets and study. Scholars gather here, and every discovery comes sooner for it.', lights: true, warm: 5 },
+  mill: { name: 'grain mill', needs: { wood: 5, stone: 3 }, radius: 3.0, req: ['farming', 'masonry'], invention: 'mills', title: 'A Mill Is Raised', text: 'Timber sails and a heavy millstone rise above the settlement. Grain will be ground to flour, and the clan’s harvest will go further.', lights: true, warm: 3 },
+  waterwheel: { name: 'waterwheel', needs: { wood: 6, stone: 2 }, radius: 2.8, req: ['masonry', 'tools'], invention: 'waterwheels', title: 'The Wheel Turns', text: 'A great timber waterwheel is set on its axle beside a dug millrace, turning the clan’s hauling and craft to its rhythm.' },
+  infirmary: { name: 'infirmary', needs: { wood: 5, stone: 3 }, radius: 3.0, req: ['faith', 'hunting'], invention: 'infirmaries', title: 'A House of Healing', text: 'A clean longhouse with herb beds and straw pallets is raised for the sick and hurt. Healers tend the wounded here, and fevers are given less room to spread.', lights: true, warm: 5 },
+  library: { name: 'library', needs: { wood: 4, stone: 4 }, radius: 3.2, req: ['faith', 'masonry'], invention: 'libraries', title: 'A House of Scrolls', text: 'A quiet hall of timber and stone is set aside for scrolls, tablets and study. Scholars gather here, and every discovery comes sooner for it.', lights: true, warm: 5 },
   bridge: { name: 'river bridge', needs: {}, radius: 4.6, req: [], title: 'The River Bridge', text: 'A timber bridge crosses the central river, linking the western and eastern paths.' },
   frontier_market: { name: 'frontier market', needs: {}, radius: 3.6, req: [], title: 'The Frontier Market', text: 'Neutral ground beside the crossing, where clans may barter surplus flint and timber.' },
   stone_circle: { name: 'neutral stone circle', needs: {}, radius: 4.4, req: [], title: 'The Neutral Stone Circle', text: 'Older than the clans, the central standing stones belong to no banner.' },
@@ -1471,7 +1471,14 @@ export class AshenSim {
       if (!cl) { a.calling = null; a.callingAt = null; continue; }
       if (a.id === cl.leaderId || a.id === cl.heirId || a.id === cl.regentId || a.lordOf || a.royalTroop) { a.calling = null; a.callingAt = null; continue; }
       const site = this.callingSite(a);
-      if (!site || !(CALLING_STATIONS[a.calling] || []).includes(site.type)) { a.calling = null; a.callingAt = null; }
+      if (!site || !(CALLING_STATIONS[a.calling] || []).includes(site.type)) { a.calling = null; a.callingAt = null; continue; }
+      if (a.calling === 'scholar' && site.type !== 'library') {
+        const lib = this.structures.find(s => s.built && s.clan === a.clan && s.type === 'library');
+        if (lib) a.callingAt = lib.id;
+      } else if (a.calling === 'healer' && site.type !== 'infirmary') {
+        const inf = this.structures.find(s => s.built && s.clan === a.clan && s.type === 'infirmary');
+        if (inf) a.callingAt = inf.id;
+      }
     }
     for (const clan of this.clans) {
       if (clan.id === 'outlaw' || clan.hidden || (clan.pop || 0) <= 0) continue;
